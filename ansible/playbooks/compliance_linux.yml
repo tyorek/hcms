@@ -1,0 +1,122 @@
+---
+# Read-only Linux compliance scan. No privilege escalation and no changes on the target.
+# Writes one JSON file per host on the controller. Source: an independently written
+# compliance_linux.yml, kept as the check list for compliance-only servers.
+- name: HCMS Linux compliance
+  hosts: all
+  gather_facts: true
+  become: false
+  vars:
+    hcms_out_dir: /tmp/hcms-compliance
+    hcms_apt_proxy: ""
+    hcms_expect_wazuh: true
+  tasks:
+    - name: Pending package updates
+      ansible.builtin.shell: "apt list --upgradable 2>/dev/null | tail -n +2"
+      register: upg
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Reboot required flag
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: rr
+
+    - name: Effective sshd settings
+      ansible.builtin.shell: "sshd -T 2>/dev/null || cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null"
+      register: sshd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: unattended-upgrades installed
+      ansible.builtin.shell: "dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null"
+      register: uu
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Apt proxy
+      ansible.builtin.shell: "grep -rhs 'Acquire::http::Proxy' /etc/apt/apt.conf.d/ || true"
+      register: proxy
+      changed_when: false
+      check_mode: false
+
+    - name: Failed systemd units
+      ansible.builtin.shell: "systemctl --failed --no-legend --plain 2>/dev/null | awk '{print $1}'"
+      register: failed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Time sync
+      ansible.builtin.shell: "timedatectl show -p NTPSynchronized --value 2>/dev/null || echo unknown"
+      register: ntp
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Wazuh agent
+      ansible.builtin.shell: "systemctl is-active wazuh-agent 2>/dev/null || true"
+      register: wazuh
+      changed_when: false
+      check_mode: false
+
+    - name: Build check list
+      ansible.builtin.set_fact:
+        hcms_checks:
+          - id: linux.updates
+            title: No pending package updates
+            status: "{{ 'pass' if (upg.stdout_lines | length) == 0 else 'fail' }}"
+            detail: "{{ upg.stdout_lines | length }} upgradable"
+          - id: linux.reboot
+            title: No reboot pending
+            status: "{{ 'warn' if rr.stat.exists else 'pass' }}"
+            detail: ""
+          - id: linux.ssh_root
+            title: SSH root login is off or key-only
+            status: "{{ 'fail' if (sshd.stdout | regex_search('(?im)^\\s*permitrootlogin\\s+yes\\b')) else 'pass' }}"
+            detail: ""
+          - id: linux.ssh_password
+            title: SSH password authentication disabled
+            status: "{{ 'pass' if (sshd.stdout | regex_search('(?im)^\\s*passwordauthentication\\s+no\\b')) else 'warn' }}"
+            detail: ""
+          - id: linux.unattended
+            title: unattended-upgrades installed
+            status: "{{ 'pass' if 'install ok installed' in uu.stdout else 'warn' }}"
+            detail: ""
+          - id: linux.apt_proxy
+            title: Apt uses the shared cache
+            status: "{{ 'pass' if (hcms_apt_proxy == '' or hcms_apt_proxy in proxy.stdout) else 'warn' }}"
+            detail: "{{ proxy.stdout | trim }}"
+          - id: linux.failed_units
+            title: No failed systemd units
+            status: "{{ 'pass' if (failed.stdout | trim) == '' else 'fail' }}"
+            detail: "{{ failed.stdout_lines | join(', ') }}"
+          - id: linux.time
+            title: Clock synchronised
+            status: "{{ 'pass' if ntp.stdout | trim == 'yes' else 'warn' }}"
+            detail: "{{ ntp.stdout | trim }}"
+          - id: linux.wazuh
+            title: Wazuh agent active
+            status: "{{ 'pass' if (wazuh.stdout | trim) == 'active' or not hcms_expect_wazuh else 'warn' }}"
+            detail: "{{ wazuh.stdout | trim }}"
+
+    - name: Ensure the output directory exists
+      ansible.builtin.file:
+        path: "{{ hcms_out_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+      check_mode: false
+
+    - name: Write result for HCMS
+      ansible.builtin.copy:
+        dest: "{{ hcms_out_dir }}/{{ inventory_hostname }}.json"
+        content: "{{ {'checks': hcms_checks} | to_json }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+      check_mode: false

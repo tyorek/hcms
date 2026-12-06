@@ -1,0 +1,10 @@
+[Unit]
+Description=Copy encrypted HCMS and workspace archives from pibox to OneDrive
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/pibox/offsite.env
+ExecStart=/usr/local/sbin/pibox-offsite-sync
+Nice=10

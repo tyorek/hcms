@@ -1,0 +1,52 @@
+---
+# One-time enrolment of an Unbound node. Run by hand from the HCMS node:
+#   ansible-playbook -i host.example.invalid, ansible/playbooks/enroll_unbound.yml \
+#     -u admin -K -e hcms_pubkey_file=/etc/hcms/keys/unbound.pub -e hcms_node_ip=<this-node-address>
+# Creates a key-only account whose only sudo right is the helper. Idempotent. Use --check first.
+# Adapted from an independently written enroll_unbound.yml. The helper installed here is this
+# repo's hcms-unbound-apply, which is what the Unbound driver calls.
+- name: Enroll an Unbound node for HCMS
+  hosts: all
+  become: true
+  vars:
+    hcms_user: hcms-backup
+    hcms_node_ip: ""
+    hcms_pubkey_file: /etc/hcms/keys/unbound.pub
+  tasks:
+    - name: Account with no password
+      ansible.builtin.user:
+        name: "{{ hcms_user }}"
+        shell: /bin/bash
+        password: "!"
+        create_home: true
+
+    - name: SSH directory
+      ansible.builtin.file:
+        path: "/home/{{ hcms_user }}/.ssh"
+        state: directory
+        owner: "{{ hcms_user }}"
+        mode: "0700"
+
+    - name: Authorized key restricted to the HCMS node
+      ansible.builtin.copy:
+        dest: "/home/{{ hcms_user }}/.ssh/authorized_keys"
+        owner: "{{ hcms_user }}"
+        mode: "0600"
+        content: "{{ ('from=\"' ~ hcms_node_ip ~ '\",' if hcms_node_ip else '') ~ 'no-port-forwarding,no-agent-forwarding,no-X11-forwarding ' ~ lookup('file', hcms_pubkey_file) }}\n"
+
+    - name: Helper script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../deploy/target/hcms-unbound-apply"
+        dest: /usr/local/sbin/hcms-unbound-apply
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: sudo rule for the helper only
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/hcms-unbound
+        owner: root
+        mode: "0440"
+        validate: "visudo -cf %s"
+        content: |
+          {{ hcms_user }} ALL=(root) NOPASSWD: /usr/local/sbin/hcms-unbound-apply

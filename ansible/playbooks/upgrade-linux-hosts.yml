@@ -1,0 +1,67 @@
+---
+# Package upgrades for compliance-only Linux hosts, one at a time.
+# A resolver peer must answer before this host is touched, so one Technitium server
+# does not lose both of its upstreams in the same run.
+# Source: an independently written upgrade_linux.yml. Host names stay in inventory, not here.
+- name: Upgrade Linux hosts one at a time
+  hosts: linux
+  serial: 1
+  any_errors_fatal: true
+  become: false
+  gather_facts: true
+  vars:
+    hcms_upgrade: true
+    hcms_peer: ""
+    hcms_peer_port: 53
+    hcms_allow_reboot: false
+    hcms_global_allow_reboot: false
+    hcms_type: linux
+    hcms_out_dir: /tmp/hcms-upgrade
+  tasks:
+    - name: Skip hosts that are upgraded by hand
+      ansible.builtin.meta: end_host
+      when: not (hcms_upgrade | bool)
+
+    - name: Peer must answer before this node changes
+      ansible.builtin.wait_for:
+        host: "{{ hcms_peer }}"
+        port: "{{ hcms_peer_port }}"
+        timeout: 10
+      delegate_to: localhost
+      become: false
+      when: hcms_peer | length > 0
+
+    - name: Refresh package lists
+      ansible.builtin.command: sudo -n /usr/bin/apt-get update -qq
+      check_mode: false
+      changed_when: false
+
+    - name: Pending upgrades (simulation, also in the dry-run)
+      ansible.builtin.command: sudo -n /usr/bin/apt-get -s upgrade
+      check_mode: false
+      changed_when: false
+      register: apt_sim
+
+    - name: Show what would be upgraded
+      ansible.builtin.debug:
+        msg: "{{ apt_sim.stdout_lines | select('match', '^Inst ') | list | length }} package(s): {{ apt_sim.stdout_lines | select('match', '^Inst ') | map('split', ' ') | map(attribute=1) | join(', ') }}"
+
+    # hcms-backup may run only apt-get as root (sudoers hcms-linux / hcms-unbound); no become.
+    - name: Apply safe package upgrades
+      ansible.builtin.command: >-
+        sudo -n DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y -q
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+      register: apt_result
+      changed_when: "'0 upgraded, 0 newly installed' not in apt_result.stdout"
+      when: (hcms_apply | bool) and not ansible_check_mode
+
+    - name: Reboot required?
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: rr
+
+    - name: Reboot only when this host and this run both allow it
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+      become: true
+      when: rr.stat.exists and (hcms_allow_reboot | bool) and (hcms_global_allow_reboot | bool)

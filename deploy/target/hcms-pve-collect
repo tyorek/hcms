@@ -1,0 +1,32 @@
+#!/bin/bash
+# Read-only Proxmox host collection for HCMS. Prints a ustar archive on stdout.
+# Does not write /etc/pve or firewall files. Skips cluster private keys and TLS keys.
+set -euo pipefail
+ROOT="${HCMS_COLLECT_ROOT:-}"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/etc/pve" "$stage/etc/network" "$stage/metadata"
+
+if [[ -d "${ROOT}/etc/pve" ]]; then
+  tar -C "${ROOT}/etc/pve" --warning=no-file-changed --ignore-failed-read -cf - \
+    --exclude='priv' --exclude='priv/*' \
+    --exclude='local/pve-ssl.key' --exclude='nodes/*/pve-ssl.key' \
+    --exclude='authkey' --exclude='*.key' \
+    . 2>/dev/null | tar -C "$stage/etc/pve" --ignore-failed-read -xf - 2>/dev/null || true
+fi
+if [[ -f "${ROOT}/etc/network/interfaces" ]]; then
+  mkdir -p "$stage/etc/network"
+  cp -a "${ROOT}/etc/network/interfaces" "$stage/etc/network/interfaces" 2>/dev/null || true
+  if [[ -d "${ROOT}/etc/network/interfaces.d" ]]; then
+    cp -a "${ROOT}/etc/network/interfaces.d" "$stage/etc/network/interfaces.d" 2>/dev/null || true
+  fi
+fi
+if command -v pveversion >/dev/null 2>&1; then
+  pveversion -v > "$stage/metadata/pveversion-v.txt" 2>/dev/null || true
+elif [[ -x "${ROOT}/usr/bin/pveversion" ]]; then
+  "${ROOT}/usr/bin/pveversion" -v > "$stage/metadata/pveversion-v.txt" 2>/dev/null || true
+fi
+hostname > "$stage/metadata/hostname.txt" 2>/dev/null || true
+date -Is > "$stage/metadata/collected-at.txt" 2>/dev/null || true
+
+tar -C "$stage" -cf - .

@@ -1,0 +1,53 @@
+---
+# Upgrade one DNS node. The coordinator invokes this with --limit so resolvers
+# stay up: the next node is not touched until this one answers.
+- name: Upgrade one DNS node
+  hosts: dns
+  serial: 1
+  become: false
+  gather_facts: true
+  tasks:
+    - name: Refresh package lists
+      ansible.builtin.command: sudo -n /usr/bin/apt-get update -qq
+      check_mode: false
+      changed_when: false
+      when: upgrade_method | default('apt') == 'apt'
+
+    - name: Pending upgrades (simulation, also in the dry-run)
+      ansible.builtin.command: sudo -n /usr/bin/apt-get -s upgrade
+      check_mode: false
+      changed_when: false
+      register: apt_sim
+      when: upgrade_method | default('apt') == 'apt'
+
+    - name: Show what would be upgraded
+      ansible.builtin.debug:
+        msg: "{{ apt_sim.stdout_lines | select('match', '^Inst ') | list | length }} package(s): {{ apt_sim.stdout_lines | select('match', '^Inst ') | map('split', ' ') | map(attribute=1) | join(', ') }}"
+      when: upgrade_method | default('apt') == 'apt'
+
+    # hcms-backup may run only apt-get as root (sudoers hcms-linux / hcms-unbound); no become.
+    - name: Apply safe package upgrades
+      ansible.builtin.command: >-
+        sudo -n DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y -q
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+      register: apt_result
+      changed_when: "'0 upgraded, 0 newly installed' not in apt_result.stdout"
+      when: upgrade_method | default('apt') == 'apt' and (hcms_apply | bool) and not ansible_check_mode
+
+    - name: Pull a newer Technitium image
+      ansible.builtin.command: docker pull technitium/dns-server:latest
+      when: upgrade_method | default('apt') == 'docker' and (hcms_apply | bool)
+      changed_when: true
+
+    - name: Recreate the Technitium container
+      ansible.builtin.command: docker compose up -d
+      args:
+        chdir: "{{ technitium_compose_dir | default('/opt/technitium') }}"
+      when: upgrade_method | default('apt') == 'docker' and (hcms_apply | bool)
+      changed_when: true
+
+    - name: Probe the local resolver
+      ansible.builtin.command: "dig +time=2 +tries=1 @127.0.0.1 {{ probe_name | default('localhost') }} A"
+      register: probe
+      changed_when: false
+      failed_when: probe.rc != 0

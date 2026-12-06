@@ -1,0 +1,13 @@
+# Optional. The lab path is the unprivileged LXC, not this compose file.
+services:
+  hcms:
+    build: .
+    ports:
+      - "127.0.0.1:8741:8741"
+    env_file:
+      - ./hcms.env
+    volumes:
+      - hcms-data:/var/lib/hcms
+      - ./secrets.yaml:/etc/hcms/secrets.yaml:ro
+volumes:
+  hcms-data:

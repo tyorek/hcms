@@ -1,0 +1,11 @@
+.venv
+**/__pycache__
+**/.pytest_cache
+data
+.git
+frontend/node_modules
+frontend/dist
+hcms.env
+secrets.yaml
+*.key
+*.pem

@@ -1,0 +1,233 @@
+# Copy this file outside the git checkout, replace every placeholder, then
+# point HCMS_INVENTORY_FILE at it or import it from the UI.
+# Do not put passwords, keys, or real addresses in this file.
+devices:
+  - name: rb5009
+    type: mikrotik
+    address: rb5009.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_MIKROTIK_RB5009
+    schedule: "15 2 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      sensitive_export: false
+      fetch_binary_backup: true
+      channel: stable
+      allow_channel: ["stable", "long-term"]
+
+  - name: sw-core
+    type: mikrotik
+    address: sw-core.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_MIKROTIK_SW_CORE
+    schedule: "25 2 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      fetch_binary_backup: true
+      channel: stable
+
+  - name: dc01
+    type: ad_dc
+    address: dc01.example.invalid
+    port: 5986
+    secret_ref: env:HCMS_SECRET_AD_DC01
+    schedule: "45 2 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      use_ssl: true
+      tls_verify: true
+      domain: ad.example.invalid
+      dns_integrated: true
+      trigger_system_state: false
+
+  - name: dc02
+    type: ad_dc
+    address: dc02.example.invalid
+    port: 5986
+    secret_ref: env:HCMS_SECRET_AD_DC02
+    schedule: "15 3 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      use_ssl: true
+      tls_verify: true
+      domain: ad.example.invalid
+      dns_integrated: true
+
+  - name: tech-1
+    type: technitium
+    address: tech-1.example.invalid
+    port: 5380
+    secret_ref: env:HCMS_SECRET_TECHNITIUM_1
+    schedule: "30 3 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      scheme: http
+      zone: lab.example.invalid
+      probe_name: probe.lab.example.invalid
+      upgrade_method: docker
+
+  - name: tech-2
+    type: technitium
+    address: tech-2.example.invalid
+    port: 5380
+    secret_ref: env:HCMS_SECRET_TECHNITIUM_2
+    schedule: "40 3 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      scheme: http
+      zone: lab.example.invalid
+      probe_name: probe.lab.example.invalid
+      upgrade_method: docker
+
+  - name: rec-1
+    type: unbound
+    address: rec-1.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_UNBOUND_1
+    schedule: "0 4 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      probe_name: probe.lab.example.invalid
+      dns_port: 53
+      upgrade_method: apt
+
+  - name: rec-2
+    type: unbound
+    address: rec-2.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_UNBOUND_2
+    schedule: "10 4 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      probe_name: probe.lab.example.invalid
+      dns_port: 53
+
+  - name: rec-3
+    type: unbound
+    address: rec-3.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_UNBOUND_3
+    schedule: "20 4 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      probe_name: probe.lab.example.invalid
+      dns_port: 53
+
+  - name: rec-4
+    type: unbound
+    address: rec-4.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_UNBOUND_4
+    schedule: "30 4 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+      probe_name: probe.lab.example.invalid
+      dns_port: 53
+
+  # Linux guests are compliance-only. Whole-guest backups stay with the hypervisor.
+  # A todo list is the enrollment step that is still missing.
+  - name: lab-hypervisor
+    type: linux
+    address: lab-hypervisor.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    metadata:
+      simulate: false
+      upgrade: false
+    todo: ["install the automation key"]
+
+  - name: lab-monitor
+    type: linux
+    address: lab-monitor.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["install the automation key"]
+
+  - name: lab-agents
+    type: linux
+    address: lab-agents.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["install the automation key"]
+
+  - name: lab-status
+    type: linux
+    address: lab-status.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["confirm the guest OS, then install the key"]
+
+  - name: lab-board
+    type: linux
+    address: lab-board.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["install the automation key"]
+
+  - name: lab-logs
+    type: linux
+    address: lab-logs.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["install the automation key"]
+
+  - name: lab-nas
+    type: linux
+    address: lab-nas.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    metadata:
+      upgrade: false
+    todo: ["install the automation key"]
+
+  - name: lab-proxy
+    type: linux
+    address: lab-proxy.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["allow SSH from this node, then install the key"]
+
+  - name: lab-share
+    type: linux
+    address: lab-share.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["confirm the guest OS, then install the key"]
+
+  - name: lab-packages
+    type: linux
+    address: lab-packages.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_LINUX_ANSIBLE
+    todo: ["address not confirmed"]
+
+  - name: lab-pve
+    type: proxmox
+    address: lab-pve.example.invalid
+    port: 22
+    secret_ref: env:HCMS_SECRET_PVE
+    schedule: "50 3 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+
+  - name: lab-edge
+    type: opnsense
+    address: lab-edge.example.invalid
+    port: 443
+    secret_ref: env:HCMS_SECRET_OPNSENSE
+    schedule: "55 3 * * *"
+    schedule_enabled: true
+    metadata:
+      simulate: false
+    todo: ["create the API key and secret ref"]

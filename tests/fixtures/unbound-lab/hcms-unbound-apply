@@ -1,0 +1,56 @@
+#!/bin/bash
+# Installed on Unbound hosts as /usr/local/sbin/hcms-unbound-apply.
+# The HCMS account is allowed to run only this script via sudo.
+set -euo pipefail
+
+ETC="${UNBOUND_ETC:-/etc/unbound}"
+PREV="${UNBOUND_PREV:-/var/backups/hcms-unbound-prev}"
+
+if [[ -x /usr/sbin/unbound-checkconf ]]; then
+  CHECKCONF=/usr/sbin/unbound-checkconf
+else
+  CHECKCONF="$(command -v unbound-checkconf)"
+fi
+if [[ -x /usr/sbin/unbound-control ]]; then
+  CONTROL=/usr/sbin/unbound-control
+else
+  CONTROL="$(command -v unbound-control)"
+fi
+
+case "${1:-}" in
+  fetch)
+    tar -C "$ETC" -cf - .
+    ;;
+  check)
+    stage="${2:?stage directory required}"
+    work="$(mktemp -d)"
+    cp -a "$stage"/. "$work"/
+    if [[ -f "$work/unbound.conf" ]]; then
+      sed -i "s#/etc/unbound#${work}#g" "$work/unbound.conf"
+    fi
+    "$CHECKCONF" "$work/unbound.conf"
+    rm -rf "$work"
+    ;;
+  apply)
+    stage="${2:?stage directory required}"
+    mkdir -p "$PREV" "$ETC"
+    find "$PREV" -mindepth 1 -delete
+    cp -a "$ETC"/. "$PREV"/
+    find "$ETC" -mindepth 1 -delete
+    cp -a "$stage"/. "$ETC"/
+    if [[ "$(id -u)" -eq 0 ]]; then
+      chown -R root:root "$ETC" 2>/dev/null || true
+      find "$ETC" -type f -name '*.key' -exec chmod 640 {} \;
+    fi
+    "$CONTROL" -c "$ETC/unbound.conf" reload
+    ;;
+  rollback)
+    find "$ETC" -mindepth 1 -delete
+    cp -a "$PREV"/. "$ETC"/
+    "$CONTROL" -c "$ETC/unbound.conf" reload
+    ;;
+  *)
+    echo "usage: hcms-unbound-apply fetch|check DIR|apply DIR|rollback" >&2
+    exit 2
+    ;;
+esac

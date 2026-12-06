@@ -1,0 +1,20 @@
+[Unit]
+Description=HCMS homelab configuration service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hcms
+Group=hcms
+WorkingDirectory=/opt/hcms/current
+EnvironmentFile=/etc/hcms/hcms.env
+Environment=HCMS_STATIC_DIR=/opt/hcms/current/frontend/dist
+ExecStart=/opt/hcms/current/.venv/bin/uvicorn hcms.main:app --host 127.0.0.1 --port 8741
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

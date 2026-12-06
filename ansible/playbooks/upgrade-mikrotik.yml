@@ -1,0 +1,16 @@
+---
+# `raw` does not honor Ansible check mode, so the install task is gated on
+# hcms_apply. Dry-runs only check for updates.
+- name: RouterOS package update
+  hosts: mikrotik
+  serial: 1
+  gather_facts: false
+  tasks:
+    - name: Check the RouterOS update channel
+      ansible.builtin.raw: /system package update check-for-updates
+      changed_when: false
+
+    - name: Install RouterOS updates
+      ansible.builtin.raw: /system package update install
+      when: hcms_apply | bool
+      changed_when: true

@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly encrypted offsite copy from pibox
+
+[Timer]
+OnCalendar=*-*-* 04:10:00
+Persistent=true
+RandomizedDelaySec=20min
+
+[Install]
+WantedBy=timers.target

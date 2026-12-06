@@ -1,0 +1,1 @@
+hcms-backup ALL=(root) NOPASSWD: /usr/local/sbin/hcms-pve-collect

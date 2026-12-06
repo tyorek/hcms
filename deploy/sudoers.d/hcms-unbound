@@ -1,0 +1,3 @@
+# Install on each Unbound resolver, not on the HCMS node.
+# hcms-backup ALL=(root) NOPASSWD: /usr/local/sbin/hcms-unbound-apply
+hcms-backup ALL=(root) NOPASSWD: /usr/local/sbin/hcms-unbound-apply

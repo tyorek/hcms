@@ -1,0 +1,72 @@
+#!/bin/bash
+# Read-only config collection for HCMS. Prints a ustar archive on stdout.
+# Optional HCMS_COLLECT_ROOT overrides the filesystem root (used in tests).
+set -euo pipefail
+ROOT="${HCMS_COLLECT_ROOT:-}"
+etc="${ROOT}/etc"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/etc" "$stage/packages" "$stage/systemd" "$stage/docker" "$stage/metadata"
+
+# Copy /etc, skipping password databases, private keys, and HCMS secret files.
+if [[ -d "$etc" ]]; then
+  tar -C "$etc" --warning=no-file-changed --ignore-failed-read -cf - \
+    --exclude='shadow' --exclude='shadow-' --exclude='shadow.bak' \
+    --exclude='gshadow' --exclude='gshadow-' \
+    --exclude='ssh/ssh_host_*_key' \
+    --exclude='ssh/ssh_host_*_key.old' \
+    --exclude='ssl/private' --exclude='ssl/private/*' \
+    --exclude='hcms/keys' --exclude='hcms/keys/*' \
+    --exclude='hcms/secrets.yaml' --exclude='hcms/*.password' --exclude='hcms/hcms.env' \
+    --exclude='*.key' --exclude='*.p12' --exclude='*.pfx' \
+    . 2>/dev/null | tar -C "$stage/etc" --ignore-failed-read -xf - 2>/dev/null || true
+fi
+
+if command -v dpkg-query >/dev/null 2>&1; then
+  dpkg-query -W -f '${binary:Package}\t${Version}\n' > "$stage/packages/dpkg-query.txt" 2>/dev/null || true
+elif command -v rpm >/dev/null 2>&1; then
+  rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\n' > "$stage/packages/rpm-qa.txt" 2>/dev/null || true
+fi
+
+if [[ -d "${ROOT}/etc/systemd/system" ]]; then
+  mkdir -p "$stage/systemd/system"
+  tar -C "${ROOT}/etc/systemd" --warning=no-file-changed --ignore-failed-read -cf - system 2>/dev/null \
+    | tar -C "$stage/systemd" --ignore-failed-read -xf - 2>/dev/null || true
+fi
+if command -v systemctl >/dev/null 2>&1; then
+  systemctl list-unit-files --no-pager > "$stage/systemd/list-unit-files.txt" 2>/dev/null || true
+fi
+
+# Docker / compose project files. Only compose + small sibling config (not data/DB trees).
+search_roots=("${ROOT}/opt" "${ROOT}/srv" "${ROOT}/root" "${ROOT}/home" "${ROOT}/etc")
+for base in "${search_roots[@]}"; do
+  [[ -d "$base" ]] || continue
+  while IFS= read -r -d '' compose; do
+    dir=$(dirname "$compose")
+    rel=${dir#${ROOT}/}
+    dest="$stage/docker/$rel"
+    mkdir -p "$dest"
+    cp -a "$compose" "$dest/" 2>/dev/null || true
+    for sib in "$dir"/.env "$dir"/.env.example "$dir"/config.json "$dir"/config.yml "$dir"/config.yaml; do
+      [[ -f "$sib" ]] || continue
+      sz=$(wc -c < "$sib" 2>/dev/null || echo 0)
+      if [[ "${sz// /}" -gt 1048576 ]]; then continue; fi
+      cp -a "$sib" "$dest/" 2>/dev/null || true
+    done
+    shopt -s nullglob
+    for sib in "$dir"/*compose*.yml "$dir"/*compose*.yaml "$dir"/*.conf "$dir"/*.cfg; do
+      [[ -f "$sib" ]] || continue
+      case "$(basename "$sib")" in *.key) continue ;; esac
+      sz=$(wc -c < "$sib" 2>/dev/null || echo 0)
+      if [[ "${sz// /}" -gt 1048576 ]]; then continue; fi
+      cp -a "$sib" "$dest/" 2>/dev/null || true
+    done
+    shopt -u nullglob
+  done < <(find "$base" -maxdepth 5 \( -name 'docker-compose.yml' -o -name 'docker-compose.yaml' -o -name 'compose.yml' -o -name 'compose.yaml' \) -print0 2>/dev/null)
+done
+
+hostname > "$stage/metadata/hostname.txt" 2>/dev/null || true
+uname -a > "$stage/metadata/uname.txt" 2>/dev/null || true
+date -Is > "$stage/metadata/collected-at.txt" 2>/dev/null || true
+
+tar -C "$stage" -cf - .
