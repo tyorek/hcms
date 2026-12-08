@@ -28,7 +28,12 @@ run() {
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 say "HCMS install from ${ROOT} into ${PREFIX}"
 run apt-get update
-run apt-get install -y python3-venv python3-pip nodejs npm git openssh-client age ansible restic
+run env DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv python3-pip nodejs npm git openssh-client age ansible restic \
+  krb5-user libkrb5-dev python3-dev gcc
+# The lab's realm file is private and is not in the public tree.
+if [[ -f "$(cd "$(dirname "$0")/.." && pwd)/private/krb5.conf" ]]; then
+  run install -b -m 0644 "$(cd "$(dirname "$0")/.." && pwd)/private/krb5.conf" /etc/krb5.conf
+fi
 if ! id hcms >/dev/null 2>&1; then
   run useradd --system --create-home --home-dir /var/lib/hcms --shell /usr/sbin/nologin hcms
 fi

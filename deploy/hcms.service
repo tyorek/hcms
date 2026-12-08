@@ -8,9 +8,11 @@ Type=simple
 User=hcms
 Group=hcms
 WorkingDirectory=/opt/hcms/current
+Environment=HCMS_BIND=127.0.0.1
+Environment=HCMS_FORWARDED_ALLOW_IPS=127.0.0.1
 EnvironmentFile=/etc/hcms/hcms.env
 Environment=HCMS_STATIC_DIR=/opt/hcms/current/frontend/dist
-ExecStart=/opt/hcms/current/.venv/bin/uvicorn hcms.main:app --host 127.0.0.1 --port 8741
+ExecStart=/opt/hcms/current/.venv/bin/uvicorn hcms.main:app --host ${HCMS_BIND} --port 8741 --proxy-headers --forwarded-allow-ips=${HCMS_FORWARDED_ALLOW_IPS}
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true

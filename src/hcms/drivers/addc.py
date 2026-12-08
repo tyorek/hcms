@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import io
+import os
 import re
+import subprocess
+import tempfile
 import zipfile
 import gzip
 import uuid
 import base64
+from pathlib import Path
 
 from hcms.chunking import decode_chunks
 from hcms.compliance import config_files
@@ -438,6 +442,36 @@ def run_winrm_ps(session, script: str):
     return session.run_ps(launcher)
 
 
+def kerberos_login(user: str, password: str) -> str:
+    """Put a forwardable ticket for user@domain in a cache HCMS owns and return the principal.
+
+    NTLM cannot be passed on, so anything the collection asks of a second domain controller
+    arrives there as ANONYMOUS LOGON. A delegated Kerberos ticket keeps the account's identity.
+    """
+    name, _, realm = user.partition("@")
+    if not name or "." not in realm:
+        raise DriverError("Kerberos needs the AD username as user@domain")
+    principal = f"{name}@{realm.upper()}"
+    cache = Path(tempfile.gettempdir()) / f"hcms-krb5cc-{principal}"
+    fresh = Path(f"{cache}.{uuid.uuid4().hex}")
+    try:
+        done = subprocess.run(
+            ["kinit", "-f", "-c", f"FILE:{fresh}", principal],
+            input=password + "\n", capture_output=True, text=True, timeout=30,
+        )
+        if done.returncode != 0:
+            raise DriverError(f"kinit failed for {principal}: {done.stderr.strip()[:200]}")
+        os.replace(fresh, cache)  # atomic: another job may be reading the cache
+    except FileNotFoundError as exc:
+        raise DriverError("Kerberos needs kinit (package krb5-user)") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise DriverError(f"kinit timed out for {principal}") from exc
+    finally:
+        fresh.unlink(missing_ok=True)
+    os.environ["KRB5CCNAME"] = f"FILE:{cache}"
+    return principal
+
+
 class _WinRM:
     def __init__(self, device: DeviceCtx, secret: dict):
         self.device = device
@@ -467,8 +501,11 @@ class _WinRM:
         # file; otherwise pywinrm falls back to REQUESTS_CA_BUNDLE / the default store.
         kwargs = {
             "server_cert_validation": "validate",
-            "transport": self.secret.get("transport") or "ntlm",
+            "transport": str(self.secret.get("transport") or "ntlm").lower(),
         }
+        if kwargs["transport"] == "kerberos":
+            user = kerberos_login(user, password)
+            kwargs["kerberos_delegation"] = True
         ca_file = self.secret.get("ca_file") or self.device.meta.get("ca_file")
         if ca_file:
             kwargs["ca_trust_path"] = ca_file
