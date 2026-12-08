@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+from pathlib import Path
 from typing import Any
 
 import jwt
@@ -124,6 +126,51 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
 
+def _sso_secret(settings) -> str:
+    if settings.sso_proxy_secret:
+        return settings.sso_proxy_secret
+    if settings.sso_proxy_secret_file:
+        try:
+            return Path(settings.sso_proxy_secret_file).read_text().strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def _sso_users(settings) -> dict[str, str]:
+    out = {}
+    for item in (settings.sso_users or "").split(","):
+        name, _, role = item.strip().partition(":")
+        if name and role in ROLES:
+            out[name] = role
+    return out
+
+
+async def sso_user(request: Request, session: AsyncSession) -> User | None:
+    """Trusted-header SSO (docs/adr/0021): the reverse proxy (NPM with Authelia) sends the signed-in user in
+    sso_user_header and a shared secret in sso_secret_header. Only names listed in sso_users are accepted; their
+    HCMS account (auth_source "sso", no password) is created on first use with the listed role."""
+    settings = get_settings()
+    users, secret = _sso_users(settings), _sso_secret(settings)
+    if not users or len(secret) < 32:
+        return None
+    given = request.headers.get(settings.sso_secret_header, "")
+    name = request.headers.get(settings.sso_user_header, "").strip()
+    if not given or not hmac.compare_digest(given.encode(), secret.encode()) or name not in users:
+        return None
+    user = await session.scalar(select(User).where(User.username == name))
+    if user is None:
+        user = User(id=new_id(), username=name, password_hash="", role=users[name], auth_source="sso")
+        session.add(user)
+        await session.flush()
+        session.add(AuditEvent(actor=name, action="user.created", target_type="user", target_id=user.id,
+                               detail_json=dumps({"role": user.role, "auth_source": "sso"}), source_ip=client_ip(request)))
+    if user.disabled or user.auth_source != "sso":
+        return None
+    request.state.sso_new = True
+    return user
+
+
 async def current_user(request: Request, session: AsyncSession = Depends(get_session)) -> User:
     token = None
     header = request.headers.get("authorization", "")
@@ -132,6 +179,9 @@ async def current_user(request: Request, session: AsyncSession = Depends(get_ses
     if not token:
         token = request.cookies.get("hcms_session")
     if not token:
+        user = await sso_user(request, session)
+        if user is not None:
+            return user
         raise HTTPException(status_code=401, detail="authentication required")
     try:
         payload = decode_token(token, request.app.state.secret_key)
@@ -277,7 +327,7 @@ async def login(body: LoginIn, request: Request, response: Response, session: As
         if user.disabled or not verify_password(body.password, user.password_hash):
             rate_limit_fail(key)
             raise HTTPException(status_code=401, detail="invalid username or password")
-    elif user is not None and user.disabled:
+    elif user is not None and (user.disabled or user.auth_source == "sso"):
         rate_limit_fail(key)
         raise HTTPException(status_code=401, detail="invalid username or password")
     else:
@@ -329,8 +379,17 @@ async def logout(response: Response, user: User = Depends(current_user)) -> dict
 
 
 @router.get("/auth/me")
-async def me(user: User = Depends(current_user)) -> dict:
+async def me(request: Request, response: Response, user: User = Depends(current_user),
+             session: AsyncSession = Depends(get_session)) -> dict:
     settings = get_settings()
+    if getattr(request.state, "sso_new", False):
+        # First request of an SSO visit: issue the normal session cookie so later calls don't need the headers.
+        token = issue_token(user_id=user.id, username=user.username, role=user.role, token_version=user.token_version,
+                            secret=request.app.state.secret_key, ttl_minutes=settings.token_ttl_minutes)
+        response.set_cookie("hcms_session", token, httponly=True, samesite="lax", secure=settings.cookie_secure,
+                            max_age=settings.token_ttl_minutes * 60, path="/")
+        session.add(AuditEvent(actor=user.username, action="auth.login", target_type="user", target_id=user.id,
+                               detail_json=dumps({"auth_source": "sso"}), source_ip=client_ip(request)))
     body = _user_out(user)
     body["mode"] = settings.mode
     return body

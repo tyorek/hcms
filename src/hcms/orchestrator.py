@@ -11,7 +11,7 @@ from hcms.db import session_scope
 from hcms.drivers import get_driver
 from hcms.drivers.base import DeviceCtx, DriverError, SafetyError
 from hcms.drivers.common import is_simulated
-from hcms.expiry import nearest, scan_files
+from hcms.expiry import ignore_patterns, nearest, scan_files
 from hcms.inventory import SCOPES, is_backup_capable
 from hcms.maintenance import prune_window
 from hcms.models import AuditEvent, Backup, ComplianceResult, Device, Job, JobLog
@@ -230,7 +230,7 @@ async def handle_backup(job_id: str) -> None:
         }
     if view.payload.get("auto_baseline") and not view.payload.get("sensitive"):
         payload.metadata = {**payload.metadata, "auto_baseline": True}
-    expiries = scan_files(payload.files)
+    expiries = scan_files(payload.files, ignore_patterns(get_settings().expiry_ignore))
     if expiries:
         payload.metadata = {**payload.metadata, "expiries": expiries}
         await _merge_meta(device.id, {"expiries": expiries})

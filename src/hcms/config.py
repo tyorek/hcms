@@ -44,6 +44,15 @@ class Settings(BaseSettings):
     static_dir: str = ""
     inventory_file: str = ""
     demo_banner: bool = False
+    # Trusted-header SSO from the reverse proxy (docs/adr/0021). Off unless sso_users and a proxy secret are set.
+    sso_users: str = ""                      # "authelia_user:role,..." e.g. "labadmin:admin"
+    sso_user_header: str = "Remote-User"
+    sso_secret_header: str = "X-HCMS-SSO-Secret"
+    sso_proxy_secret: str = ""
+    sso_proxy_secret_file: str = ""
+    # Certificate paths never reported as expiring (comma-separated fnmatch patterns on the backed-up path),
+    # e.g. a package's unused placeholder cert (docs/adr/0022).
+    expiry_ignore: str = ""
     offnode_target: str = ""
     offnode_password_file: str = ""
     offnode_cron: str = "20 3 * * *"

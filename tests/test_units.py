@@ -257,3 +257,36 @@ def test_repo_has_no_lab_secrets_or_real_names():
         lowered = text.lower()
         for needle in banned:
             assert needle.lower() not in lowered, f"{needle} found in {path}"
+
+
+def test_expiry_ignore_patterns():
+    """docs/adr/0022: a package's unused placeholder cert is never reported."""
+    from datetime import datetime, timezone
+
+    from hcms.alerts import collect_alerts
+    from hcms.config import get_settings
+    from hcms.expiry import ignored, ignore_patterns
+
+    pats = ignore_patterns(" etc/ssl/certs/openmediavault.crt , */dummy*.pem ,")
+    assert pats == ["etc/ssl/certs/openmediavault.crt", "*/dummy*.pem"]
+    assert ignored("etc/ssl/certs/openmediavault.crt", pats)
+    assert ignored("/etc/ssl/certs/openmediavault.crt", pats)
+    assert not ignored("etc/ssl/certs/openmediavault-d68b0ce8.crt", pats)
+    assert not ignored(None, pats)
+    import os
+    old = os.environ.get("HCMS_EXPIRY_IGNORE")
+    os.environ["HCMS_EXPIRY_IGNORE"] = "etc/ssl/certs/openmediavault.crt"
+    get_settings.cache_clear()
+    try:
+        now = datetime(2026, 12, 7, tzinfo=timezone.utc)
+        dev = {"name": "pibox", "expiries": [
+            {"name": "etc/ssl/certs/openmediavault.crt", "not_after": "2020-01-25T19:28:33+00:00"},
+            {"name": "etc/ssl/certs/real.crt", "not_after": "2026-12-10T00:00:00+00:00"}]}
+        alerts = [a for a in collect_alerts([dev], now=now, stale_hours=10**6, restore_ok=None, offnode_ok=None, offnode_configured=False) if a["kind"] == "expiry"]
+        assert [a["detail"] for a in alerts] == ["etc/ssl/certs/real.crt expires in 3 days"]
+    finally:
+        if old is None:
+            os.environ.pop("HCMS_EXPIRY_IGNORE", None)
+        else:
+            os.environ["HCMS_EXPIRY_IGNORE"] = old
+        get_settings.cache_clear()

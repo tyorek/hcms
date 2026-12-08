@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from hcms.expiry import bucket, days_until
+from hcms.config import get_settings
+from hcms.expiry import bucket, days_until, ignore_patterns, ignored
 from hcms.inventory import is_backup_capable
 from hcms.util import aware
 
@@ -54,8 +55,11 @@ def collect_alerts(
         alerts.append({"kind": "restore_test", "device": "", "detail": "restore test failed"})
     if offnode_configured and offnode_ok is False:
         alerts.append({"kind": "offnode", "device": "", "detail": "off-node restic copy failed"})
+    skip = ignore_patterns(get_settings().expiry_ignore)
     for device in devices:
         for item in device.get("expiries") or []:
+            if ignored(item.get("name"), skip):
+                continue
             raw = item.get("not_after")
             if not raw:
                 continue

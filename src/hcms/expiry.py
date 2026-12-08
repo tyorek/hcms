@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import subprocess
 from datetime import datetime, timezone
 
@@ -33,9 +34,20 @@ def parse_not_after(pem: bytes) -> datetime | None:
     return parsed.replace(tzinfo=timezone.utc)
 
 
-def scan_files(files: dict[str, bytes]) -> list[dict]:
+def ignore_patterns(raw: str | None) -> list[str]:
+    return [p.strip() for p in (raw or "").split(",") if p.strip()]
+
+
+def ignored(name: str | None, patterns: list[str]) -> bool:
+    """True when a backed-up certificate path matches an HCMS_EXPIRY_IGNORE pattern (docs/adr/0022)."""
+    return bool(name) and any(fnmatch.fnmatch(str(name).lstrip("/"), p.lstrip("/")) for p in patterns)
+
+
+def scan_files(files: dict[str, bytes], ignore: list[str] | None = None) -> list[dict]:
     found = []
     for path, data in sorted(files.items()):
+        if ignored(path, ignore or []):
+            continue
         when = parse_not_after(data)
         if when is None:
             continue
