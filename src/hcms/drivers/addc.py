@@ -9,6 +9,7 @@ import zipfile
 import gzip
 import uuid
 import base64
+from dataclasses import replace
 from pathlib import Path
 
 from hcms.chunking import decode_chunks
@@ -56,6 +57,13 @@ function Invoke-HcmsStep {
   Write-Output "HCMSTEP timeout $Name"
 }
 
+# Backup-GPO on any DC but the PDC emulator opens anonymous NTLM sessions to it, so HCMS exports there.
+$pdc = ''
+try { $pdc = (nltest /dsgetdc: /pdc 2>&1 | Select-String 'DC: \\\\(\S+)').Matches.Groups[1].Value } catch {}
+$self = ([System.Net.Dns]::GetHostEntry($env:COMPUTERNAME)).HostName
+if ($pdc -and ($pdc -ne $self)) {
+  Write-Output "HCMSPDC $pdc"
+} else {
 Write-Output "HCMSTEP start gpo"
 $gpoJob = Start-Job -ArgumentList $dest -ScriptBlock {
   param($dest)
@@ -70,6 +78,7 @@ if (Wait-Job $gpoJob -Timeout 300) {
   Remove-Job $gpoJob -Force -ErrorAction SilentlyContinue
   "Backup-GPO -All timed out after 300s" | Out-File (Join-Path $dest 'metadata\gpo-timeout.txt')
   Write-Output "HCMSTEP timeout gpo"
+}
 }
 
 Write-Output "HCMSTEP start dns"
@@ -314,6 +323,60 @@ def metadata_file_warnings(files: dict[str, bytes]) -> list[str]:
 
 
 
+_PDC_LINE = re.compile(r"^HCMSPDC ([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\s*$", re.MULTILINE)
+
+
+def gpo_export_script() -> str:
+    """Export every GPO and nothing else; run on the PDC emulator for the other DCs."""
+    return r"""
+$ErrorActionPreference = 'Continue'
+$dest = Join-Path $env:TEMP 'hcms-gpo-collect'
+$zip = "$dest.zip"
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $dest, $zip
+New-Item -ItemType Directory -Force -Path (Join-Path $dest 'gpo'), (Join-Path $dest 'metadata') | Out-Null
+$job = Start-Job -ArgumentList $dest -ScriptBlock {
+  param($dest)
+  try { Backup-GPO -All -Path (Join-Path $dest 'gpo') -ErrorAction Stop | Out-Null } catch { $_.Exception.Message | Out-File (Join-Path $dest 'metadata\gpo-error.txt') }
+}
+if (Wait-Job $job -Timeout 300) {
+  Receive-Job $job -ErrorAction SilentlyContinue | Out-Null
+} else {
+  Stop-Job $job -ErrorAction SilentlyContinue
+  "Backup-GPO -All timed out after 300s" | Out-File (Join-Path $dest 'metadata\gpo-timeout.txt')
+}
+Remove-Job $job -Force -ErrorAction SilentlyContinue
+Compress-Archive -Path (Join-Path $dest '*') -DestinationPath $zip -Force
+$bytes = [IO.File]::ReadAllBytes($zip)
+$chunk = 30000
+for ($i = 0; $i -lt $bytes.Length; $i += $chunk) {
+  $len = [Math]::Min($chunk, $bytes.Length - $i)
+  $slice = New-Object byte[] $len
+  [Array]::Copy($bytes, $i, $slice, 0, $len)
+  'HCMSCHUNK ' + [Convert]::ToBase64String($slice)
+}
+'HCMSEND'
+Remove-Item -Recurse -Force $dest, $zip
+"""
+
+
+async def pdc_gpo_files(device: DeviceCtx, secret: dict, stdout: str) -> tuple[dict[str, bytes], list[str]]:
+    """GPO files for a DC that is not the PDC emulator, collected from the PDC it named."""
+    match = _PDC_LINE.search((stdout or "").replace("\r", ""))
+    if not match:
+        return {}, []
+    pdc = match.group(1).lower()
+    domain = str(secret.get("username") or "").partition("@")[2].lower()
+    if not domain or not pdc.endswith("." + domain):
+        # The name comes from the remote host and gets our credentials: stay inside the account's domain.
+        return {}, [f"gpo failed: {pdc} is not in the account's domain"]
+    try:
+        code, out, err = await _WinRM(replace(device, address=pdc), secret).ps(gpo_export_script())
+        files = _unzip_payload(decode_chunks(out))
+    except Exception as exc:
+        return {}, [f"gpo failed: export on {pdc}: {str(exc)[:200]}"]
+    return files, [] if code == 0 else [f"gpo export on {pdc} exited {code}: {err[:200]}"]
+
+
 def gpo_restore_script() -> str:
     return r"""
 $ErrorActionPreference = 'Stop'
@@ -522,13 +585,18 @@ def _unzip_payload(blob: bytes) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         for info in archive.infolist():
-            name = info.filename
-            if name.endswith("/") or name.startswith("/") or ".." in name.split("/"):
-                if name.endswith("/"):
-                    continue
+            # Windows PowerShell 5.1 Compress-Archive writes backslashes.
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
                 raise DriverError("AD archive contains an unsafe path")
-            files[name] = archive.read(info)
+            # "dir/" entries are empty GPO folders; keep them so a restore recreates them.
+            files[name] = b"" if name.endswith("/") else archive.read(info)
     return files
+
+
+def _slash_paths(files: dict[str, bytes]) -> dict[str, bytes]:
+    """Backups stored before paths were normalised on the way in still use backslashes."""
+    return {path.replace("\\", "/"): data for path, data in files.items()}
 
 
 def _zip_files(files: dict[str, bytes]) -> bytes:
@@ -572,14 +640,21 @@ class AdDcDriver:
             except Exception:
                 raise DriverError(f"AD collection failed: {stderr[:300] or stdout[:300]}")
             warnings.append(f"AD collection exited {code}: {stderr[:200]}")
+            gpo, gpo_warnings = await pdc_gpo_files(device, secret, stdout)
+            files.update(gpo)
+            warnings.extend(gpo_warnings)
             warnings.extend(metadata_file_warnings(files))
             return BackupPayload(files=files, metadata={"domain": self._domain(device)}, sensitive=False, warnings=warnings)
         blob = decode_chunks(stdout)
         files = _unzip_payload(blob)
+        gpo, gpo_warnings = await pdc_gpo_files(device, secret, stdout)
+        files.update(gpo)
+        warnings.extend(gpo_warnings)
         warnings.extend(metadata_file_warnings(files))
         return BackupPayload(files=files, metadata={"domain": self._domain(device)}, sensitive=False, warnings=warnings)
 
     async def plan_restore(self, device: DeviceCtx, secret: dict, files: dict[str, bytes], *, scope: str, options: dict) -> RestorePlan:
+        files = _slash_paths(files)
         del secret, options
         scope = scope or "gpo"
         domain = self._domain(device)
@@ -630,6 +705,7 @@ class AdDcDriver:
         return RestorePlan(checks, diffs, warnings, True, phrase, summary, already_applied=already)
 
     async def apply_restore(self, device: DeviceCtx, secret: dict, files: dict[str, bytes], *, scope: str, options: dict) -> ApplyResult:
+        files = _slash_paths(files)
         scope = scope or "gpo"
         if scope == "system_state":
             raise SafetyError("system state restore is a runbook and was not executed")

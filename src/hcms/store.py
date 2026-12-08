@@ -145,6 +145,9 @@ def _write_dated_tree(
         if _path_has_git_dir(path):
             continue
         target = folder / path
+        if path.endswith("/"):
+            target.mkdir(parents=True, exist_ok=True)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         if is_binary(data) or path.endswith(GIT_SKIP_SUFFIXES) or len(data) > 1_000_000:
             pointer = target.with_suffix(target.suffix + ".sha256")
@@ -163,6 +166,9 @@ def _write_history(root: Path, device_name: str, files: dict[str, bytes], manife
         if _path_has_git_dir(path):
             continue
         target = device_dir / path
+        if path.endswith("/"):
+            target.mkdir(parents=True, exist_ok=True)
+            continue
         target.parent.mkdir(parents=True, exist_ok=True)
         if is_secret_material(path, data) or path.endswith(GIT_SKIP_SUFFIXES) or is_binary(data):
             note = target.with_suffix(target.suffix + ".sha256")
