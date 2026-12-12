@@ -286,11 +286,16 @@ async def test_compliance_baseline_and_serial_upgrade(hcms):
         lab.facts["version"] = "1.0.0"
         lab.facts["latest"] = "1.1.0"
         lab.facts["updates_pending"] = 4
-    await client.patch(f"/api/devices/{names[1]['id']}", json={"metadata": {"simulate": True, "inject": "health_fail"}})
     plan = await client.post("/api/upgrades", json={"device_ids": [item["id"] for item in names]})
     plan_job = await wait_job(client, plan.json()["id"])
     assert plan_job["result"]["confirm_phrase"] == "UPGRADE 3 DEVICES"
     assert plan_job["result"]["executable"] is True
+    # b turns unhealthy after the dry-run, so the rollout itself has to stop there.
+    await client.patch(f"/api/devices/{names[1]['id']}", json={"metadata": {"simulate": True, "inject": "health_fail"}})
+    blocked = await client.post("/api/upgrades", json={"device_ids": [item["id"] for item in names]})
+    blocked_job = await wait_job(client, blocked.json()["id"])
+    assert blocked_job["result"]["executable"] is False
+    assert [item["device"] for item in blocked_job["result"]["failures"]] == ["b"]
     operator = await client.post(
         "/api/users",
         json={"username": "operator1", "password": "operator-password-1", "role": "operator"},
