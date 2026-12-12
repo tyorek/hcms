@@ -8,6 +8,8 @@ A device is **compliant** when three things are true:
 
 Diagnostic text (dcdiag, repadmin) and certificate files renewed by a deploy hook are not part of the config fingerprint. A certificate change is an informational finding, not drift.
 
+Domain controller DNS zones (`dns/`) are collected and backed up but are not judged for drift, because they change all the time. Group Policy on domain controllers, and Technitium zones, still are.
+
 Status values:
 
 | Status | Meaning |

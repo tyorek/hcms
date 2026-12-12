@@ -377,10 +377,20 @@ def config_files(device_type: str, files: dict[str, bytes]) -> dict[str, bytes]:
     return selected
 
 
+def _drift_files(device_type: str, selected: dict[str, bytes]) -> dict[str, bytes]:
+    """Domain controller DNS zones change all the time, so they are not judged for drift.
+
+    They are still collected and backed up, and restores still compare them (config_files).
+    """
+    if device_type != "ad_dc":
+        return selected
+    return {path: data for path, data in selected.items() if not _slash(path).startswith("dns/")}
+
+
 def config_diff(device_type: str, current: dict[str, bytes], baseline: dict[str, bytes]) -> list[dict]:
     """Return added/removed/changed config paths after normalization."""
-    now = config_files(device_type, current)
-    then = config_files(device_type, baseline)
+    now = _drift_files(device_type, config_files(device_type, current))
+    then = _drift_files(device_type, config_files(device_type, baseline))
     diffs: list[dict] = []
     for path in sorted(set(now) | set(then)):
         if path not in now:
