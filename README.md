@@ -256,3 +256,7 @@ flowchart LR
 Proxmox (`/etc/pve`, interfaces, `storage.cfg`) and OPNsense (`config.xml` via the API) are backed up and restored only from a runbook. WinRM is HTTPS with an AD CS certificate. The firewall examples and the `from=` key restriction are in [docs/ACCESS-LOCKDOWN.md](docs/ACCESS-LOCKDOWN.md). Rebuilding the node is [docs/DISASTER-RECOVERY.md](docs/DISASTER-RECOVERY.md). pibox's own timers are [deploy/pibox/README.md](deploy/pibox/README.md).
 
 `scripts/publish.sh` runs the sanitizer and prints the diff against the last published tree. It pushes to GitHub only with `--publish`.
+
+## License
+
+The code and documentation in this repository are released under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), a source-available license, unless a file or folder states otherwise.
