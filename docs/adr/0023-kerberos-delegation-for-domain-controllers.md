@@ -22,3 +22,9 @@ AD secrets use `transport: kerberos`. HCMS runs `kinit -f` with the existing pas
 * The domain controller receives a forwarded ticket for hcms-backup for the length of its life.
 * HCMS needs TCP 88 to the domain controllers and the Kerberos packages the installer now adds.
 * `tests/test_addc_kerberos.py`.
+
+## Standing rules
+
+These apply to Grok, Dani and Tim. Recorded 2026-12-11 from this accepted ADR (Grok workspace rescan; not yet reviewed by the admin).
+
+- SR-072 (Active): HCMS logs on to the domain controllers with Kerberos and delegation. Do not switch to CredSSP or a keytab, and do not change AD delegation or widen the account's rights without asking the admin.

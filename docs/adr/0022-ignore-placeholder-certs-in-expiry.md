@@ -16,3 +16,9 @@ The expiry Kuma push reported `etc/ssl/certs/openmediavault.crt expires in -2508
 
 * A pattern hides a real expiry too, so patterns name specific files, not directories.
 * `tests/test_units.py::test_expiry_ignore_patterns`.
+
+## Standing rules
+
+These apply to Grok, Dani and Tim. Recorded 2026-12-11 from this accepted ADR (Grok workspace rescan; not yet reviewed by the admin).
+
+- SR-071 (Active): HCMS_EXPIRY_IGNORE patterns name specific files (for example a package's placeholder certificate), not directories, so a real expiry is never hidden.

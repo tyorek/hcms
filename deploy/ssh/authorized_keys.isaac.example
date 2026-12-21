@@ -1,0 +1,7 @@
+# Install on CT 120 in ~hcms/.ssh/authorized_keys (or a dedicated read-only user in group hcms).
+# Replace 192.0.2.107 with CT 107's address and replace the placeholder public key with CT 107's key.
+# 'restrict' disables port forwarding, X11, agent forwarding, and PTY allocation.
+# The forced command (/usr/local/bin/hcms-verify-forced-cmd) only allows these read-only commands:
+#   verify-backup <device> [--backup <backup_id>]
+#   audit-events <device> [--since <ISO-8601>] [--until <ISO-8601>] [--limit <N>]
+from="192.0.2.107",restrict,command="/usr/local/bin/hcms-verify-forced-cmd" ssh-ed25519 AAAA...REPLACE_WITH_YOUR_PUBLIC_KEY isaac-ct107

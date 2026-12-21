@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react"
 import { useNavigate, useOutletContext } from "react-router-dom"
 import { SCOPES, TYPE_LABEL, TYPE_ORDER, ago, api, formatBytes, shortHash } from "./api"
-import type { AuditRow, Backup, Check, ComplianceRow, Device, DiffEntry, Job, LogRow, Posture, ShellContext } from "./types"
+import type { AptStatus, AuditRow, Backup, Check, ComplianceRow, Device, DiffEntry, AnaRun, IsaacFile, IsaacRun, Job, LogRow, Posture, ShellContext, TriageReport, UiConfig } from "./types"
 import { Banner, DiffView, Empty, Pill } from "./ui"
 
 async function waitJob(id: string, attempts = 400): Promise<Job> {
@@ -241,6 +241,218 @@ export function DashboardPage() {
   )
 }
 
+// The /isaac button (docs/adr/0033): one press scans the device's pending backup on the agent box and approves its
+// baseline when the backup is intact. The page only starts it and shows the report; the agent box does the rest.
+function useIsaac(watchId: string, enabled: boolean) {
+  const [run, setRun] = useState<IsaacRun | null>(null)
+  const [error, setError] = useState("")
+  const [wired, setWired] = useState(false)
+  const [shownId, setShownId] = useState(watchId)
+
+  useEffect(() => {
+    if (enabled) api<UiConfig>("/api/ui-config").then((cfg) => setWired(cfg.isaac_button)).catch(() => {})
+  }, [enabled])
+
+  useEffect(() => {
+    setShownId(watchId)
+    setRun(null)
+    setError("")
+    if (!enabled || !watchId) return
+    let stop = false
+    api<IsaacRun>(`/api/devices/${watchId}/isaac`)
+      .then((next) => { if (!stop && next.status !== "none") setRun(next) })
+      .catch(() => {})
+    return () => { stop = true }
+  }, [watchId, enabled])
+
+  useEffect(() => {
+    if (run?.status !== "running" || !shownId) return
+    const timer = window.setInterval(() => {
+      api<IsaacRun>(`/api/devices/${shownId}/isaac`).then(setRun).catch((err: Error) => setError(err.message))
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [run?.status, shownId])
+
+  async function press(deviceId: string, backupId?: string) {
+    setError("")
+    setShownId(deviceId)
+    try {
+      const query = backupId ? `?backup_id=${encodeURIComponent(backupId)}` : ""
+      setRun(await api<IsaacRun>(`/api/devices/${deviceId}/isaac${query}`, { method: "POST" }))
+    } catch (err) {
+      setRun(null)
+      setError(err instanceof Error ? err.message : "the /isaac scan could not start")
+    }
+  }
+
+  return { run, error, wired, press, close: () => setRun(null) }
+}
+
+// The /ana Analyse button (lab-automation-plan 0004, 0039): read-only Qwen4 root-cause analysis and solution.
+function useAna(watchId: string, enabled: boolean) {
+  const [run, setRun] = useState<AnaRun | null>(null)
+  const [error, setError] = useState("")
+  const [wired, setWired] = useState(false)
+  const [shownId, setShownId] = useState(watchId)
+
+  useEffect(() => {
+    if (enabled) api<UiConfig>("/api/ui-config").then((cfg) => setWired(Boolean(cfg.ana_button ?? cfg.isaac_button))).catch(() => {})
+  }, [enabled])
+
+  useEffect(() => {
+    setShownId(watchId)
+    setRun(null)
+    setError("")
+    if (!enabled || !watchId) return
+    let stop = false
+    api<AnaRun>("/api/devices/" + watchId + "/ana")
+      .then((next) => { if (!stop && next.status !== "none") setRun(next) })
+      .catch(() => {})
+    return () => { stop = true }
+  }, [watchId, enabled])
+
+  useEffect(() => {
+    if (run?.status !== "running" || !shownId) return
+    const timer = window.setInterval(() => {
+      api<AnaRun>("/api/devices/" + shownId + "/ana").then(setRun).catch((err: Error) => setError(err.message))
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [run?.status, shownId])
+
+  async function press(deviceId: string, hours = 24) {
+    setError("")
+    setShownId(deviceId)
+    try {
+      setRun(await api<AnaRun>("/api/devices/" + deviceId + "/ana?hours=" + hours, { method: "POST" }))
+    } catch (err) {
+      setRun(null)
+      setError(err instanceof Error ? err.message : "the /ana analysis could not start")
+    }
+  }
+
+  return { run, error, wired, press, close: () => setRun(null) }
+}
+
+function AnaButton({ deviceId, ana }: { deviceId: string; ana: ReturnType<typeof useAna> }) {
+  const running = ana.run?.status === "running" && ana.run.device_id === deviceId
+  return (
+    <button className="btn-ghost" type="button" disabled={!deviceId || running} onClick={() => void ana.press(deviceId)}
+      title="Run read-only /ana root-cause analysis and solution on the agent box (local Qwen4)">
+      {running ? "Analysing…" : "Analyse"}
+    </button>
+  )
+}
+
+function AnaPanel({ run, onClose }: { run: AnaRun; onClose: () => void }) {
+  const report = run.report
+  return (
+    <div className="card" style={{ marginBottom: 14 }}>
+      <div className="spread">
+        <h2>/ana Analyse: {run.device || report?.host || "device"}{run.hours ? " · last " + run.hours + "h" : ""}</h2>
+        {run.status !== "running" && <button className="btn-ghost" type="button" onClick={onClose}>Close</button>}
+      </div>
+      {run.status === "running" && <Banner kind="warn">Running read-only /ana root-cause analysis on CT 107 with local Qwen4. This runs in the background; nothing is changed.</Banner>}
+      {run.status === "error" && <Banner kind="bad">/ana did not finish: {run.error}</Banner>}
+      {report && (
+        <>
+          <pre className="diff" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", lineHeight: 1.5, margin: "8px 0 10px" }}>{report.report}</pre>
+          {report.allowlisted_hints && report.allowlisted_hints.length > 0 && (
+            <p className="muted" style={{ fontSize: 12, margin: "4px 0" }}>
+              Allowlisted Supervisor Chat actions (manual, read-only here): {report.allowlisted_hints.join(" · ")}
+            </p>
+          )}
+          <p className="muted" style={{ fontSize: 12 }}>
+            Evidence pack {report.pack_chars ?? "?"} chars · Qwen4 {report.llm_seconds ?? "?"} s · Read-only · Requested by {run.by}{run.finished_at ? ", finished " + ago(run.finished_at) : ""}.
+          </p>
+        </>
+      )}
+    </div>
+  )
+}
+
+// With one version ticked in the Versions table the button scans that version; otherwise it scans the newest.
+function IsaacButton({ deviceId, isaac, backupId, version }: { deviceId: string; isaac: ReturnType<typeof useIsaac>; backupId?: string; version?: number }) {
+  const running = isaac.run?.status === "running" && isaac.run.device_id === deviceId
+  return (
+    <button className="btn-ghost" type="button" disabled={!deviceId || running} onClick={() => void isaac.press(deviceId, backupId)}
+      title={backupId ? `Scan version ${version} on the agent box and approve its baseline if the backup is intact` : "Scan this device's newest backup on the agent box and approve its baseline if the backup is intact (tick one version to scan that one instead)"}>
+      {running ? "Scanning…" : backupId && version ? `/isaac v${version}` : "/isaac"}
+    </button>
+  )
+}
+
+function IsaacFiles({ files, total, label }: { files: IsaacFile[]; total: number; label: string }) {
+  if (files.length === 0) return null
+  return (
+    <div style={{ fontSize: 12, marginBottom: 8 }}>
+      <strong>{label} ({total}):</strong>
+      {files.map((file) => (
+        <details key={file.path} className="files" open>
+          <summary><span className={`pill ${file.category === "security" || file.category === "unclassified" ? "bad" : "warn"}`}>{file.category}</span> {file.path} <span className="muted">({file.change}){file.note ? ` · ${file.note}` : ""}</span></summary>
+          {Object.entries(file.examples ?? {}).map(([category, lines]) => lines.length > 0 && (
+            <pre key={category} className="diff">{`# ${category}\n${lines.join("\n")}`}</pre>
+          ))}
+        </details>
+      ))}
+    </div>
+  )
+}
+
+function IsaacPanel({ run, onClose }: { run: IsaacRun; onClose: () => void }) {
+  const report = run.report
+  const approval = report?.approval
+  const integrity = report?.integrity
+  const kind: "ok" | "warn" | "bad" = run.status === "error" || (approval && approval.status.startsWith("refused_integrity")) ? "bad" : approval?.approved ? "ok" : "warn"
+  return (
+    <div className="card" style={{ marginBottom: 14 }}>
+      <div className="spread">
+        <h2>/isaac: {run.device || report?.device || "device"}{run.version ? ` · version ${run.version}` : ""}</h2>
+        {run.status !== "running" && <button className="btn-ghost" type="button" onClick={onClose}>Close</button>}
+      </div>
+      {run.status === "running" && <Banner kind="warn">Scanning the stored backup on the agent box and reading HCMS's triage. This runs in the background; the result appears here.</Banner>}
+      {run.status === "error" && <Banner kind="bad">The scan did not finish and nothing was approved: {run.error}</Banner>}
+      {report && approval && (
+        <>
+          {report.narrative ? (
+            <p style={{ margin: "8px 0 10px", lineHeight: 1.5 }}>{report.narrative}</p>
+          ) : (
+            report.summary.slice(0, 2).map((line) => <p key={line} style={{ margin: "6px 0" }}>{line}</p>)
+          )}
+          <div className="spread" style={{ gap: 8, flexWrap: "wrap", margin: "4px 0 10px", fontSize: 12 }}>
+            <span className="muted">
+              <Pill status={approval.approved ? "ok" : kind === "bad" ? "failed" : "warn"} /> {approval.text}
+            </span>
+            {report.version_verdict && <span className="muted">{report.version_verdict}</span>}
+          </div>
+          <div className="integrity-grid">
+            <div><strong>Integrity:</strong> <Pill status={integrity?.ok ? "ok" : "failed"} /></div>
+            <div><strong>Hash ok:</strong> <Pill status={integrity?.hash_ok ? "ok" : "failed"} /></div>
+            <div><strong>Archive readable:</strong> <Pill status={integrity?.archive_readable ? "ok" : "failed"} /></div>
+            <div><strong>Files:</strong> {integrity?.files_found ?? "—"} / {integrity?.files_expected ?? "—"}</div>
+            <div><strong>Backup ID:</strong> <span className="mono">{report.backup_id || "—"}</span></div>
+            <div><strong>Attribution:</strong> {report.verdict}</div>
+          </div>
+          {integrity?.unavailable && <p className="muted">The integrity check did not run: {integrity.unavailable}</p>}
+          {report.triage && (
+            <>
+              <p className="muted">HCMS triage: {report.triage.verdict} · {report.triage.reason} · {Object.entries(report.triage.counts).map(([key, value]) => `${key}: ${value}`).join(" · ") || "no changes"}</p>
+              <IsaacFiles files={report.triage.security} total={report.triage.security_total} label="Security-relevant changes" />
+              <IsaacFiles files={report.triage.other} total={report.triage.other_total} label="Other changes" />
+            </>
+          )}
+          {report.evidence.length > 0 && (
+            <ul style={{ margin: "4px 0 8px 18px", padding: 0, fontSize: 12 }}>{report.evidence.map((line, idx) => <li key={`${idx}-${line.slice(0, 16)}`}>{line}</li>)}</ul>
+          )}
+          <p className="muted" style={{ fontSize: 12 }}>
+            {approval.triage_hash ? <>Approval bound to triage hash <span className="mono">{approval.triage_hash.slice(0, 16)}</span>, logged here and on the agent box. </> : null}
+            Pressed by {approval.by || run.by}{run.finished_at ? `, finished ${ago(run.finished_at)}` : ""}.
+          </p>
+        </>
+      )}
+    </div>
+  )
+}
+
 export function BackupsPage() {
   const { me } = useShell()
   const [devices, setDevices] = useState<Device[]>([])
@@ -248,6 +460,7 @@ export function BackupsPage() {
   const [deviceId, setDeviceId] = useState("")
   const [backups, setBackups] = useState<Backup[]>([])
   const [selected, setSelected] = useState<string[]>([])
+  const pickedBackup = selected.length === 1 ? backups.find((item) => item.id === selected[0]) : undefined
   const [diff, setDiff] = useState<DiffEntry[] | null>(null)
   const [scope, setScope] = useState("rsc")
   const [restoreId, setRestoreId] = useState("")
@@ -258,6 +471,9 @@ export function BackupsPage() {
   const [busy, setBusy] = useState("")
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
+  const [triage, setTriage] = useState<TriageReport | null>(null)
+  const isaac = useIsaac(deviceId, me.role === "admin")
+  const ana = useAna(deviceId, me.role === "admin")
 
   const ofType = (type === "all" ? devices : devices.filter((device) => device.device_type === type))
     .slice()
@@ -289,6 +505,7 @@ export function BackupsPage() {
         setSelected([])
         setDiff(null)
         setPlan(null)
+        setTriage(null)
       })
       .catch((err: Error) => setError(err.message))
   }, [deviceId])
@@ -370,6 +587,16 @@ export function BackupsPage() {
     }
   }
 
+  async function runTriage(id: string) {
+    setError("")
+    setTriage(null)
+    try {
+      setTriage(await api<TriageReport>(`/api/backups/${id}/triage`))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "triage failed")
+    }
+  }
+
   async function approve(id: string) {
     setError("")
     try {
@@ -396,10 +623,18 @@ export function BackupsPage() {
           <h1>Backups</h1>
           <p className="lede">Pick a family, then an instance. Backup now stores a version. Restore always starts as a dry-run.</p>
         </div>
-        <button className="btn" type="button" disabled={!deviceId || busy === "backup" || me.role === "viewer"} onClick={() => void backupNow()}>
-          {busy === "backup" ? "Backing up…" : "Backup now"}
-        </button>
+        <div className="row">
+          {me.role === "admin" && isaac.wired && <IsaacButton deviceId={deviceId} isaac={isaac} backupId={pickedBackup?.id} version={pickedBackup?.version} />}
+          {me.role === "admin" && ana.wired && <AnaButton deviceId={deviceId} ana={ana} />}
+          <button className="btn" type="button" disabled={!deviceId || busy === "backup" || me.role === "viewer"} onClick={() => void backupNow()}>
+            {busy === "backup" ? "Backing up…" : "Backup now"}
+          </button>
+        </div>
       </header>
+      {isaac.error && <Banner kind="bad">{isaac.error}</Banner>}
+      {isaac.run && isaac.run.device_id === deviceId && <IsaacPanel run={isaac.run} onClose={isaac.close} />}
+      {ana.error && <Banner kind="bad">{ana.error}</Banner>}
+      {ana.run && ana.run.device_id === deviceId && <AnaPanel run={ana.run} onClose={ana.close} />}
       {error && <Banner kind="bad">{error}</Banner>}
       {notice && <Banner kind="ok">{notice}</Banner>}
       <div className="card" style={{ marginBottom: 14 }}>
@@ -455,12 +690,35 @@ export function BackupsPage() {
                       </details>
                     )}
                     <button className="btn-ghost" type="button" onClick={() => { setRestoreId(backup.id); setPlan(null) }}>Use for restore</button>
+                    {!backup.approved && !backup.sensitive && <button className="btn-ghost" type="button" onClick={() => void runTriage(backup.id)} title="Classify each change against the approved baseline">Triage vs baseline</button>}
                     {me.role === "admin" && <button className="btn-ghost" type="button" onClick={() => void approve(backup.id)}>Approve baseline</button>}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {triage && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div className="spread">
+            <h2>Baseline triage: version {triage.version} vs {triage.baseline_version ?? "no baseline"}</h2>
+            <div className="row">
+              <button className="btn-ghost" type="button" onClick={() => setTriage(null)}>Close</button>
+            </div>
+          </div>
+          <Banner kind={triage.verdict === "agent_approvable" ? "ok" : "warn"}>
+            {triage.verdict === "agent_approvable" ? "An agent may approve this (volatile or config changes only). " : "Needs an admin. "}{triage.reason}
+          </Banner>
+          <p className="muted">{Object.entries(triage.counts).map(([key, value]) => `${key}: ${value}`).join(" · ") || "no changes"}</p>
+          {triage.files.map((file) => (
+            <details key={file.path} className="files">
+              <summary><span className={`pill ${file.category === "security" || file.category === "unclassified" ? "bad" : file.category === "config" ? "warn" : "ok"}`}>{file.category}</span> {file.path} <span className="muted">({file.change}){file.note ? ` · ${file.note}` : ""}</span></summary>
+              {Object.entries(file.examples ?? {}).map(([category, lines]) => lines.length > 0 && (
+                <pre key={category} className="diff">{`# ${category}\n${lines.join("\n")}`}</pre>
+              ))}
+            </details>
+          ))}
         </div>
       )}
       {diff && (
@@ -533,10 +791,27 @@ export function BackupsPage() {
   )
 }
 
+function AptBadges({ apt }: { apt?: AptStatus | null }) {
+  if (!apt) return null
+  const kept = apt.kept_back ?? []
+  const held = apt.held ?? []
+  const services = apt.needrestart?.services ?? []
+  return (
+    <div className="row" style={{ gap: 4, marginTop: 4 }}>
+      {apt.reboot_required && <span className="pill bad" title={[...(apt.reboot_pkgs ?? []), apt.needrestart?.kernel_pending ? `kernel ${apt.needrestart.kernel_running ?? "?"} → ${apt.needrestart.kernel_expected ?? "?"}` : ""].filter(Boolean).join(", ") || "reboot-required is set"}>reboot pending</span>}
+      {kept.length > 0 && <span className="pill warn" title={kept.join(", ")}>{kept.length} kept back</span>}
+      {held.length > 0 && <span className="pill" title={held.join(", ")}>{held.length} on hold</span>}
+      {services.length > 0 && <span className="pill" title={services.join(", ")}>{services.length} svc restart</span>}
+    </div>
+  )
+}
+
 export function CompliancePage() {
   const { me } = useShell()
   const [devices, setDevices] = useState<Device[]>([])
   const [rows, setRows] = useState<ComplianceRow[]>([])
+  const isaac = useIsaac("", me.role === "admin")
+  const ana = useAna("", me.role === "admin")
   const [picked, setPicked] = useState<string[]>([])
   const [plan, setPlan] = useState<Job | null>(null)
   const [phrase, setPhrase] = useState("")
@@ -545,7 +820,10 @@ export function CompliancePage() {
   const [busy, setBusy] = useState("")
 
   async function reload() {
-    const [nextDevices, nextRows] = await Promise.all([api<Device[]>("/api/devices"), api<ComplianceRow[]>("/api/compliance")])
+    const [nextDevices, nextRows] = await Promise.all([
+      api<Device[]>("/api/devices"),
+      api<ComplianceRow[]>("/api/compliance"),
+    ])
     setDevices(nextDevices)
     setRows(nextRows)
   }
@@ -626,6 +904,10 @@ export function CompliancePage() {
       </header>
       {error && <Banner kind="bad">{error}</Banner>}
       {notice && <Banner kind="ok">{notice}</Banner>}
+      {isaac.error && <Banner kind="bad">{isaac.error}</Banner>}
+      {isaac.run && <IsaacPanel run={isaac.run} onClose={isaac.close} />}
+      {ana.error && <Banner kind="bad">{ana.error}</Banner>}
+      {ana.run && <AnaPanel run={ana.run} onClose={ana.close} />}
       {devices.length === 0 ? <Empty title="No devices">Inventory is empty, so there is nothing to check.</Empty> : (
         <div className="card" style={{ marginBottom: 14 }}>
           <table>
@@ -639,9 +921,15 @@ export function CompliancePage() {
                     <td><input type="checkbox" checked={picked.includes(device.id)} onChange={() => setPicked((current) => current.includes(device.id) ? current.filter((id) => id !== device.id) : [...current, device.id])} aria-label={`select ${device.name}`} /></td>
                     <td><strong>{device.name}</strong><div className="faint">{TYPE_LABEL[device.device_type]}</div></td>
                     <td><Pill status={row?.status ?? "unknown"} /></td>
-                    <td>{row?.updates_pending ?? "—"}</td>
+                    <td>{row?.updates_pending ?? "—"}<AptBadges apt={device.apt} /></td>
                     <td>{failed.length === 0 ? "—" : failed.map((item) => item.title).join(", ")}</td>
-                    <td><button className="btn-ghost" type="button" disabled={me.role === "viewer" || busy === device.id} onClick={() => void scan(device.id)}>{busy === device.id ? "Scanning…" : "Scan"}</button></td>
+                    <td className="row">
+                      <button className="btn-ghost" type="button" disabled={me.role === "viewer" || busy === device.id} onClick={() => void scan(device.id)}>{busy === device.id ? "Scanning…" : "Scan"}</button>
+                      {me.role === "admin" && isaac.wired && (row?.drift || failed.some((item) => item.check_id === "common.config_drift")) && (
+                        <IsaacButton deviceId={device.id} isaac={isaac} />
+                      )}
+                      {me.role === "admin" && ana.wired && <AnaButton deviceId={device.id} ana={ana} />}
+                    </td>
                   </tr>
                 )
               })}

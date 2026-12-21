@@ -20,3 +20,9 @@ Single files could be fetched from `GET /api/backups/{id}/files/{path}`, but not
 * Drift is no longer reported for flagged devices, because each change becomes the baseline. The agent box's audit report is where an unwanted change is caught.
 * A flagged device has no scheduled backup, so the stale-backup alert skips it (it only counts scheduled devices).
 * Tests: `tests/test_flows.py::test_backup_zip_download_and_auto_baseline`.
+
+## Standing rules
+
+These apply to Grok, Dani and Tim. Recorded 2026-12-11 from this accepted ADR (Grok workspace rescan; not yet reviewed by the admin).
+
+- SR-069 (Active): Auto-baseline stays limited to devices an admin flagged `auto_baseline: true`. Agent boxes (CT 107 and similar) use operator accounts and never hold an admin login.

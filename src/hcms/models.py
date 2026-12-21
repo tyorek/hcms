@@ -115,3 +115,22 @@ class ComplianceResult(Base):
     drift: Mapped[bool] = mapped_column(Boolean, default=False)
     updates_pending: Mapped[int | None] = mapped_column(Integer, nullable=True)
     findings_json: Mapped[str] = mapped_column(Text, default="[]")
+
+
+class AgentToken(Base):
+    """API token for an assistant (Grok, Dani, Tim). Scoped to baseline triage; never a user login.
+
+    Only the SHA-256 of the token is stored. The token itself is shown once at creation (docs/adr/0029).
+    """
+
+    __tablename__ = "agent_tokens"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    scopes: Mapped[str] = mapped_column(String(200), default="baseline:triage,baseline:approve")
+    created_by: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

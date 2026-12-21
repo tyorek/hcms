@@ -15,6 +15,7 @@ from hcms.drivers.base import ApplyResult, BackupPayload, Check, DeviceCtx, Driv
 from hcms.drivers.common import is_simulated, maybe_delay, reject_live_injection, sim_health, sim_upgrade
 from hcms.drivers.simlab import get_lab
 from hcms.store import content_hash, is_secret_material
+from hcms.technitium_export import technitium_json_export
 from hcms.util import confirm_phrase
 
 DEFAULT_OPTIONS = {
@@ -325,6 +326,13 @@ class TechnitiumDriver:
         if probe_ip:
             files["metadata/probe.txt"] = (probe_ip + "\n").encode()
         warnings = ["authConfig, logs, and stats are excluded by default"]
+        # lab-automation-plan 0014: add a JSON export of settings and zone records so backups diff as text.
+        exported, export_warnings = technitium_json_export(files)
+        for path, data in exported.items():
+            files.setdefault(path, data)
+        warnings.extend(export_warnings)
+        if exported:
+            warnings.append(f"JSON export of settings and zone records added ({len(exported)} file(s) under export/)")
         getter = getattr(ops, "recursion_settings", None)
         if getter is not None:
             try:

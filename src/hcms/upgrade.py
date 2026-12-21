@@ -58,6 +58,9 @@ def render_inventory(device: DeviceCtx, secret: dict, *, key_file: str | None) -
         "probe_name": device.meta.get("probe_name", "probe.lab.example.invalid"),
         # Technitium in this lab is a native install: apt upgrades the OS; "docker" only when metadata says so.
         "upgrade_method": device.meta.get("upgrade_method", "apt"),
+        # apt-get upgrade --with-new-pkgs: install new dependencies so packages are not kept back (docs/adr/0030).
+        # Still never removes packages; set device metadata apt_with_new_pkgs: false to opt a host out.
+        "apt_with_new_pkgs": bool(device.meta.get("apt_with_new_pkgs", True)),
     }
     if key_file:
         line += f" ansible_ssh_private_key_file={key_file}"

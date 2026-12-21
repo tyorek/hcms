@@ -66,6 +66,23 @@ class Settings(BaseSettings):
     kuma_push_restore_test: str = ""
     kuma_push_offnode: str = ""
     kuma_push_expiry: str = ""
+    # The /isaac button (docs/adr/0033): the agent box (CT 107), the account there whose authorized_keys line forces
+    # bin/isaac-button, its private key (readable by the hcms user only) and a known_hosts file that pins the box's host key.
+    isaac_ssh_host: str = ""
+    isaac_ssh_user: str = "agent"
+    isaac_ssh_key: str = ""
+    isaac_known_hosts: str = ""
+    # DNS zone drift churn threshold and protected-record rules (lab-automation-plan 0016).
+    dns_drift_config: str = ""
+    dns_churn_max_records: int | None = None
+    dns_churn_max_ratio: float | None = None
+    dns_protected_types: str = ""
+    dns_protected_owners: str = ""
+    dns_extra_protected_owners: str = ""
+    # HCMS auto-triage hook (lab-automation-plan 0040): failed jobs -> /ana, flagged diffs and drift -> read-only /isaac;
+    # proposed fixes wait in Supervisor Approvals. Cooldown is per device and route; the same event is never re-sent within it.
+    auto_triage_enabled: bool = True
+    auto_triage_cooldown_minutes: int = 360
 
     def __repr__(self) -> str:
         return f"Settings(mode={self.mode!r}, data_dir={self.data_dir!r})"

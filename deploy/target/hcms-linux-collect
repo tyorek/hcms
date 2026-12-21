@@ -65,6 +65,66 @@ for base in "${search_roots[@]}"; do
   done < <(find "$base" -maxdepth 5 \( -name 'docker-compose.yml' -o -name 'docker-compose.yaml' -o -name 'compose.yml' -o -name 'compose.yaml' \) -print0 2>/dev/null)
 done
 
+# Wazuh manager/agent config (docs/adr/0030). Config and ruleset customisations only: no logs, queues,
+# databases, or key material. client.keys is never copied; a redacted id/name/ip listing is written instead.
+ossec="${ROOT}/var/ossec"
+if [[ -d "$ossec/etc" ]]; then
+  dest="$stage/var/ossec/etc"
+  mkdir -p "$dest"
+  for f in ossec.conf local_internal_options.conf internal_options.conf; do
+    [[ -f "$ossec/etc/$f" && ! -L "$ossec/etc/$f" ]] && cp -p "$ossec/etc/$f" "$dest/" 2>/dev/null || true
+  done
+  for d in rules decoders lists; do
+    [[ -d "$ossec/etc/$d" ]] || continue
+    tar -C "$ossec/etc" --warning=no-file-changed --ignore-failed-read -cf - \
+      --exclude='*.cdb' --exclude='*.key' --exclude='*.pem' --exclude='*.pass' "$d" 2>/dev/null \
+      | tar -C "$dest" --ignore-failed-read -xf - 2>/dev/null || true
+  done
+  if [[ -d "$ossec/etc/shared" ]]; then
+    while IFS= read -r -d '' conf; do
+      rel=${conf#"$ossec/etc/"}
+      mkdir -p "$dest/$(dirname "$rel")"
+      cp -p "$conf" "$dest/$rel" 2>/dev/null || true
+    done < <(find "$ossec/etc/shared" -maxdepth 2 -type f -name 'agent.conf' -print0 2>/dev/null)
+  fi
+  if [[ -f "$ossec/api/configuration/api.yaml" ]]; then
+    mkdir -p "$stage/var/ossec/api/configuration"
+    cp -p "$ossec/api/configuration/api.yaml" "$stage/var/ossec/api/configuration/" 2>/dev/null || true
+  fi
+  if [[ -f "$ossec/etc/client.keys" ]]; then
+    # Fields: id name ip key. Keep id/name/ip so agent enrolment changes are visible; drop the key.
+    awk 'NF>=4 {print $1, $2, $3, "REDACTED"; next} NF>0 {print "REDACTED-LINE"}' "$ossec/etc/client.keys" \
+      > "$dest/client.keys.redacted" 2>/dev/null || true
+  fi
+  # Belt and braces: strip anything key-like that slipped through, then blank inline secrets in XML/YAML.
+  find "$stage/var/ossec" -type f \( -name 'client.keys' -o -name 'authd.pass' -o -name '*.key' -o -name '*.pem' \
+    -o -name 'sslmanager*' -o -name '*.cdb' -o -name 'merged.mg' \) -delete 2>/dev/null || true
+  find "$stage/var/ossec" -type f \( -name '*.conf' -o -name '*.xml' \) -print0 2>/dev/null \
+    | xargs -0 -r sed -i -E 's#<(key|password|auth_pass|api_key|token)>[^<]*</#<\1>REDACTED</#g' 2>/dev/null || true
+  find "$stage/var/ossec" -type f \( -name '*.yaml' -o -name '*.yml' \) -print0 2>/dev/null \
+    | xargs -0 -r sed -i -E 's#^([[:space:]]*[A-Za-z_]*(password|passwd|secret|token|key):[[:space:]]*).+$#\1REDACTED#I' 2>/dev/null || true
+fi
+
+# Debian/Ubuntu update posture (docs/adr/0030): held and kept-back packages and reboot status.
+# Read-only: apt-get -s simulates against the existing package lists and does not refresh them.
+if command -v apt-mark >/dev/null 2>&1; then
+  apt-mark showhold > "$stage/metadata/apt-showhold.txt" 2>/dev/null || true
+fi
+if command -v apt-get >/dev/null 2>&1; then
+  LC_ALL=C apt-get -s -q upgrade > "$stage/metadata/apt-upgrade-sim.txt" 2>/dev/null || true
+fi
+if [[ -e "${ROOT}/var/run/reboot-required" || -e "${ROOT}/run/reboot-required" ]]; then
+  echo yes > "$stage/metadata/reboot-required.txt"
+  for f in "${ROOT}/var/run/reboot-required.pkgs" "${ROOT}/run/reboot-required.pkgs"; do
+    [[ -f "$f" ]] && { cp "$f" "$stage/metadata/reboot-required.pkgs"; break; }
+  done
+else
+  echo no > "$stage/metadata/reboot-required.txt"
+fi
+if command -v needrestart >/dev/null 2>&1; then
+  LC_ALL=C needrestart -b -r l > "$stage/metadata/needrestart.txt" 2>/dev/null || true
+fi
+
 hostname > "$stage/metadata/hostname.txt" 2>/dev/null || true
 uname -a > "$stage/metadata/uname.txt" 2>/dev/null || true
 date -Is > "$stage/metadata/collected-at.txt" 2>/dev/null || true

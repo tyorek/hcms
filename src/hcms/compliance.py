@@ -4,7 +4,10 @@ import json
 import re
 from dataclasses import dataclass
 
+from hcms.aptstatus import parse_apt_status
+from hcms.dns_drift import DnsDriftPolicy, evaluate_zone_drift, is_dns_zone_path
 from hcms.store import content_hash, is_secret_material
+from hcms.technitium_export import readable_technitium_files
 
 
 @dataclass
@@ -228,6 +231,11 @@ def _normalize_dns_zone(data: bytes) -> bytes:
 def _normalize_opnsense_xml(data: bytes) -> bytes:
     body = re.sub(rb"<revision\b[^>]*>.*?</revision>", b"", data, flags=re.I | re.S)
     body = re.sub(rb"<revision\b[^>]*/\s*>", b"", body, flags=re.I)
+    # OPNsense stamps persisted_at on every model node each time any setting is saved (lab-automation-plan 0016):
+    # as an attribute (persisted_at="1734...") and, defensively, as an element. The content under the node still counts.
+    body = re.sub(rb"\s+persisted_at\s*=\s*(?:\"[^\"]*\"|'[^']*')", b"", body, flags=re.I)
+    body = re.sub(rb"<persisted_at\b[^>]*/\s*>", b"", body, flags=re.I)
+    body = re.sub(rb"<persisted_at\b[^>]*>.*?</persisted_at>", b"", body, flags=re.I | re.S)
     return _normalize_newlines(body)
 
 
@@ -350,7 +358,7 @@ def normalize_config_file(device_type: str, path: str, data: bytes) -> bytes:
         if canonical is not None:
             return canonical
         if lowered.startswith("zones/") or lowered.endswith((".zone", ".dns")):
-            return _normalize_dns_zone(data)
+            return data if b"\0" in data[:1024] else _normalize_dns_zone(data)
         return _normalize_newlines(data) if b"\0" not in data[:1024] else data
     if device_type == "unbound":
         return _normalize_unbound_conf(data)
@@ -364,6 +372,9 @@ def normalize_config_file(device_type: str, path: str, data: bytes) -> bytes:
 
 def config_files(device_type: str, files: dict[str, bytes]) -> dict[str, bytes]:
     selected: dict[str, bytes] = {}
+    if device_type == "technitium":
+        # lab-automation-plan 0014: compare the JSON export (settings, lists, zone records), not the binary files.
+        files = readable_technitium_files(files)
     for path, data in files.items():
         cleaned = _canonical_path(path)
         if cleaned is None:
@@ -387,8 +398,13 @@ def _drift_files(device_type: str, selected: dict[str, bytes]) -> dict[str, byte
     return {path: data for path, data in selected.items() if not _slash(path).startswith("dns/")}
 
 
-def config_diff(device_type: str, current: dict[str, bytes], baseline: dict[str, bytes]) -> list[dict]:
-    """Return added/removed/changed config paths after normalization."""
+def config_diff(
+    device_type: str,
+    current: dict[str, bytes],
+    baseline: dict[str, bytes],
+    dns_policy: DnsDriftPolicy | None = None,
+) -> list[dict]:
+    """Return added/removed/changed config paths after normalization and DNS churn rules."""
     now = _drift_files(device_type, config_files(device_type, current))
     then = _drift_files(device_type, config_files(device_type, baseline))
     diffs: list[dict] = []
@@ -398,7 +414,17 @@ def config_diff(device_type: str, current: dict[str, bytes], baseline: dict[str,
         elif path not in then:
             diffs.append({"path": path, "change": "added"})
         elif now[path] != then[path]:
-            diffs.append({"path": path, "change": "changed"})
+            if is_dns_zone_path(device_type, path):
+                zone_result = evaluate_zone_drift(path, then[path], now[path], policy=dns_policy)
+                if not zone_result.drift:
+                    continue
+                item = {"path": path, "change": "changed"}
+                if zone_result.reason != "binary_or_unparsed":
+                    item["reason"] = zone_result.reason
+                    item["detail"] = zone_result.detail
+                diffs.append(item)
+            else:
+                diffs.append({"path": path, "change": "changed"})
     return diffs
 
 
@@ -415,6 +441,10 @@ def _is_config_path(device_type: str, path: str) -> bool:
     if device_type == "technitium":
         if lowered.endswith("backup.zip"):
             return False
+        if lowered.startswith("export/") and lowered.endswith(".json"):
+            return True
+        if lowered in {"allowed.config", "blocked.config"}:
+            return True
         return lowered.startswith("zones/") or lowered.endswith("dns.config") or "/dns.config" in lowered
     if device_type == "unbound":
         if lowered.endswith((".pem", ".key")):
@@ -897,7 +927,36 @@ def linux_findings(files: dict[str, bytes], facts: dict) -> list[Finding]:
             pending_units and "failed_units=0" in text or "failed_units=" not in text,
             "systemctl --failed should be empty.",
         ),
-    ]
+    ] + apt_findings(files)
+
+
+def apt_findings(files: dict[str, bytes]) -> list[Finding]:
+    """Reboot-required and held/kept-back package findings (docs/adr/0030). Absent on hosts with an older helper."""
+    apt = parse_apt_status(files)
+    if apt is None:
+        return []
+    out: list[Finding] = []
+    if apt.get("reboot_required") is not None:
+        pkgs = apt.get("reboot_pkgs") or []
+        nr = apt.get("needrestart") or {}
+        detail = "A reboot is pending" if apt["reboot_required"] else "No reboot is pending"
+        if pkgs:
+            detail += f" (requested by: {', '.join(pkgs[:10])}{' …' if len(pkgs) > 10 else ''})"
+        if nr.get("kernel_pending"):
+            detail += f"; running kernel {nr.get('kernel_running', '?')}, expected {nr.get('kernel_expected', '?')}"
+        if nr.get("services"):
+            detail += f"; services needing restart: {', '.join(nr['services'][:10])}"
+        out.append(_result("linux.reboot_required", "medium", "No reboot pending", not apt["reboot_required"], detail + "."))
+    kept = apt.get("kept_back") or []
+    held = apt.get("held") or []
+    detail = f"Kept back by apt upgrade: {', '.join(kept[:15])}{' …' if len(kept) > 15 else ''}." if kept else "Nothing is kept back by apt upgrade."
+    if kept:
+        detail += " An upgrade job with --with-new-pkgs installs the new dependencies these need."
+    out.append(_result("linux.held_back", "low", "No packages kept back", not kept, detail))
+    if held:
+        out.append(Finding("linux.apt_holds", "info", "Packages on hold (apt-mark)",
+                           f"Held on purpose: {', '.join(held[:15])}{' …' if len(held) > 15 else ''}.", True))
+    return out
 
 
 def proxmox_findings(files: dict[str, bytes], facts: dict) -> list[Finding]:
@@ -949,9 +1008,13 @@ def evaluate(
     files: dict[str, bytes],
     facts: dict,
     baseline_files: dict[str, bytes] | None,
+    dns_policy: DnsDriftPolicy | None = None,
 ) -> dict:
     findings: list[Finding] = []
     pending = facts.get("updates_pending")
+    apt = parse_apt_status(files) if device_type == "linux" else None
+    if pending is None and apt and apt.get("upgradable") is not None:
+        pending = apt["upgradable"]
     if pending is None:
         findings.append(
             Finding(
@@ -986,10 +1049,16 @@ def evaluate(
             )
         )
     else:
-        diffs = config_diff(device_type, files, baseline_files)
+        diffs = config_diff(device_type, files, baseline_files, dns_policy=dns_policy)
         drift = bool(diffs)
         if drift:
-            listed = ", ".join(f"{item['path']} ({item['change']})" for item in diffs)
+            parts = []
+            for item in diffs:
+                if item.get("detail"):
+                    parts.append(f"{item['path']} ({item['change']}: {item['detail']})")
+                else:
+                    parts.append(f"{item['path']} ({item['change']})")
+            listed = ", ".join(parts)
             detail = f"Config fingerprint differs from the approved baseline. Differing paths: {listed}."
         else:
             detail = "Config fingerprint matches the approved baseline."
@@ -1030,4 +1099,5 @@ def evaluate(
         "updates_pending": None if pending is None else int(pending),
         "findings": [item.to_dict() for item in findings],
         "diff_paths": diffs if baseline_files is not None else [],
+        "apt": apt,
     }

@@ -21,14 +21,18 @@ from hcms.inventory import DEVICE_TYPES, InventoryError, SCOPES, is_backup_capab
 from hcms.posture import build_posture
 from hcms.ldap_auth import authenticate as ldap_authenticate
 from hcms.compliance import public_compliance_status
-from hcms.models import AuditEvent, Backup, ComplianceResult, Device, Job, JobLog, User
+from hcms.models import AgentToken, AuditEvent, Backup, ComplianceResult, Device, Job, JobLog, User
 from hcms.orchestrator import JobError, aware, device_ctx, phrase_for, validate_plan_fresh
 from hcms.queue import queue_job
 from hcms.scheduler import configure_device
 from hcms.security import (
     ROLE_RANK,
     ROLES,
+    agent_token_hash,
     check_password_policy,
+    new_agent_token,
+    normalize_scopes,
+    parse_agent_token,
     decode_token,
     hash_password,
     issue_token,
@@ -40,6 +44,11 @@ from hcms.security import (
 )
 from hcms.seed import upsert_devices
 from hcms.store import load_files
+from hcms.audit_events import audit_events
+from hcms import isaac_button
+from hcms import ana_button
+from hcms.integrity import verify_backup, verify_backup_by_id
+from hcms.triage import summary as triage_summary, triage_diff
 from hcms.util import dumps, iso, loads, utcnow
 
 router = APIRouter()
@@ -122,6 +131,18 @@ class IdsIn(BaseModel):
     device_ids: list[str] = []
 
 
+class AgentTokenIn(BaseModel):
+    name: str = Field(min_length=2, max_length=64)
+    scopes: list[str] | None = None
+    expires_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class TriageApproveIn(BaseModel):
+    reason: str = Field(min_length=10, max_length=1000)
+    override: bool = False
+    expected_triage_hash: str | None = None
+
+
 def client_ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
@@ -171,11 +192,35 @@ async def sso_user(request: Request, session: AsyncSession) -> User | None:
     return user
 
 
+async def agent_principal(request: Request, session: AsyncSession, token: str) -> User:
+    """Resolve an agent API token to a transient principal with role "agent" (docs/adr/0029).
+
+    The principal is never added to the users table; its scopes are kept on request.state.agent_scopes."""
+    token_id = parse_agent_token(token)
+    row = await session.get(AgentToken, token_id) if token_id else None
+    now = utcnow()
+    if (
+        row is None
+        or row.revoked_at is not None
+        or (row.expires_at is not None and aware(row.expires_at) <= now)
+        or not hmac.compare_digest(row.token_hash, agent_token_hash(token))
+    ):
+        raise HTTPException(status_code=401, detail="agent token is not valid")
+    if row.last_used_at is None or (now - aware(row.last_used_at)).total_seconds() > 60:
+        row.last_used_at = now
+    request.state.agent_scopes = set(filter(None, row.scopes.split(",")))
+    request.state.agent_token_id = row.id
+    return User(id=f"agent-{row.id}", username=f"agent:{row.name}", password_hash="", role="agent",
+                auth_source="agent_token", token_version=0, disabled=False, created_at=now)
+
+
 async def current_user(request: Request, session: AsyncSession = Depends(get_session)) -> User:
     token = None
     header = request.headers.get("authorization", "")
     if header.lower().startswith("bearer "):
         token = header.split(" ", 1)[1].strip()
+    if token and parse_agent_token(token):
+        return await agent_principal(request, session, token)
     if not token:
         token = request.cookies.get("hcms_session")
     if not token:
@@ -197,6 +242,21 @@ def require(role: str):
     async def dependency(user: User = Depends(current_user)) -> User:
         if ROLE_RANK[user.role] < ROLE_RANK[role]:
             raise HTTPException(status_code=403, detail=f"requires {role}")
+        return user
+
+    return dependency
+
+
+def require_scope(scope: str, human_role: str):
+    """Accept an agent token holding ``scope``, or a signed-in user of at least ``human_role``."""
+
+    async def dependency(request: Request, user: User = Depends(current_user)) -> User:
+        if user.role == "agent":
+            if scope not in getattr(request.state, "agent_scopes", set()):
+                raise HTTPException(status_code=403, detail=f"agent token lacks scope {scope}")
+            return user
+        if ROLE_RANK[user.role] < ROLE_RANK[human_role]:
+            raise HTTPException(status_code=403, detail=f"requires {human_role}")
         return user
 
     return dependency
@@ -226,7 +286,9 @@ def _device_out(row: Device, *, last_backup_at: str | None = None, compliance_st
     health = meta.get("health") if isinstance(meta.get("health"), dict) else None
     expiry = nearest(list(meta.get("expiries") or []), utcnow())
     restore_test = meta.get("restore_test") if isinstance(meta.get("restore_test"), dict) else None
+    apt = meta.get("apt") if isinstance(meta.get("apt"), dict) else None
     return {
+        "apt": apt,
         "id": row.id,
         "name": row.name,
         "device_type": row.device_type,
@@ -392,6 +454,8 @@ async def me(request: Request, response: Response, user: User = Depends(current_
                                detail_json=dumps({"auth_source": "sso"}), source_ip=client_ip(request)))
     body = _user_out(user)
     body["mode"] = settings.mode
+    if user.role == "agent":
+        body["scopes"] = sorted(getattr(request.state, "agent_scopes", set()))
     return body
 
 
@@ -716,6 +780,70 @@ async def get_backup(backup_id: str, session: AsyncSession = Depends(get_session
     return _backup_out(row)
 
 
+@router.get("/backups/{backup_id}/verify")
+async def verify_backup_endpoint(backup_id: str, _: User = Depends(require("viewer"))) -> dict:
+    """Run the read-only Part 1 backup integrity check for a specific backup."""
+    report, code = await asyncio.to_thread(verify_backup_by_id, get_settings().data_dir, backup_id)
+    if code == 1 and any(str(n).startswith("backup not found:") for n in report.get("notes", [])):
+        raise HTTPException(status_code=404, detail="backup not found")
+    return report
+
+
+@router.get("/devices/{device_id}/verify-backup")
+async def verify_device_backup_endpoint(device_id: str, _: User = Depends(require("viewer"))) -> dict:
+    """Run the read-only Part 1 backup integrity check for a device's latest backup."""
+    report, code = await asyncio.to_thread(verify_backup, get_settings().data_dir, device_id)
+    if code == 1 and any(str(n).startswith("device not found:") for n in report.get("notes", [])):
+        raise HTTPException(status_code=404, detail="device not found")
+    return report
+
+
+@router.post("/devices/{device_id}/isaac", status_code=202)
+async def run_isaac(device_id: str, backup_id: str | None = None, session: AsyncSession = Depends(get_session), actor: User = Depends(require("admin"))) -> dict:
+    """The /isaac button: scan one of this device's backups on the agent box (the one named by backup_id, else the newest)
+    and approve its baseline when intact (docs/adr/0033)."""
+    settings = get_settings()
+    if not isaac_button.configured(settings):
+        raise HTTPException(status_code=503, detail="the /isaac button is not configured (HCMS_ISAAC_SSH_HOST, _KEY and _KNOWN_HOSTS)")
+    device = await _active_device(session, device_id)
+    query = select(Backup).where(Backup.device_id == device.id, Backup.sensitive.is_(False))
+    if backup_id:
+        row = await session.scalar(query.where(Backup.id == backup_id))
+        if row is None:
+            raise HTTPException(status_code=404, detail="that backup is not one of this device's scannable backups")
+    else:
+        row = await session.scalar(query.order_by(Backup.version.desc()).limit(1))
+        if row is None:
+            raise HTTPException(status_code=409, detail="this device has no backup to scan yet")
+    return isaac_button.public(isaac_button.start(settings, device.id, device.name, row.id, row.version, actor.username))
+
+
+@router.get("/devices/{device_id}/isaac")
+async def isaac_result(device_id: str, session: AsyncSession = Depends(get_session), _: User = Depends(require("admin"))) -> dict:
+    """The newest /isaac run for this device since HCMS started, or {"status": "none"}."""
+    await _active_device(session, device_id)
+    run = isaac_button.latest(device_id)
+    return isaac_button.public(run) if run else {"status": "none"}
+
+
+@router.post("/devices/{device_id}/ana", status_code=202)
+async def run_ana(device_id: str, hours: int = 24, session: AsyncSession = Depends(get_session), actor: User = Depends(require("admin"))) -> dict:
+    """The /ana Analyse button: read-only Qwen4 root-cause analysis and solution for this device on CT 107."""
+    settings = get_settings()
+    if not ana_button.configured(settings):
+        raise HTTPException(status_code=503, detail="the /ana Analyse button is not configured (HCMS_ISAAC_SSH_HOST, _KEY and _KNOWN_HOSTS)")
+    device = await _active_device(session, device_id)
+    return ana_button.public(ana_button.start(settings, device.id, device.name, hours, actor.username))
+
+
+@router.get("/devices/{device_id}/ana")
+async def ana_result(device_id: str, session: AsyncSession = Depends(get_session), _: User = Depends(require("admin"))) -> dict:
+    """The newest /ana run for this device since HCMS started, or {"status": "none"}."""
+    await _active_device(session, device_id)
+    run = ana_button.latest(device_id)
+    return ana_button.public(run) if run else {"status": "none"}
+
+
 @router.get("/backups/{backup_id}/files/{path:path}")
 async def download_file(backup_id: str, path: str, session: AsyncSession = Depends(get_session), user: User = Depends(require("viewer"))) -> Response:
     row = await session.get(Backup, backup_id)
@@ -799,6 +927,236 @@ async def approve_baseline(backup_id: str, request: Request, session: AsyncSessi
     device.updated_at = utcnow()
     session.add(AuditEvent(actor=actor.username, action="baseline.approved", target_type="backup", target_id=row.id, detail_json=dumps({"device": device.name, "version": row.version}), source_ip=client_ip(request)))
     return _backup_out(row)
+
+
+async def _baseline_triage(session: AsyncSession, row: Backup) -> tuple[Device, Backup | None, dict]:
+    device = await _active_device(session, row.device_id)
+    base = await session.get(Backup, device.baseline_backup_id) if device.baseline_backup_id else None
+    if base is not None and not base.approved:
+        base = None
+    candidate_manifest = loads(row.manifest_json, {})
+    secret_paths = {str(item.get("path")) for item in candidate_manifest.get("files", []) if item.get("secret")}
+    baseline_files = None
+    if base is not None:
+        base_manifest = loads(base.manifest_json, {})
+        secret_paths |= {str(item.get("path")) for item in base_manifest.get("files", []) if item.get("secret")}
+        baseline_files = load_files(base_manifest)
+    report = triage_diff(device.device_type, baseline_files, load_files(candidate_manifest), secret_paths)
+    report["device_id"] = device.id
+    report["device_name"] = device.name
+    report["backup_id"] = row.id
+    report["version"] = row.version
+    report["baseline_backup_id"] = base.id if base else None
+    report["baseline_version"] = base.version if base else None
+    return device, base, report
+
+
+@router.get("/baselines/pending")
+async def pending_baselines(session: AsyncSession = Depends(get_session),
+                            _: User = Depends(require_scope("baseline:triage", "viewer"))) -> list[dict]:
+    """Devices whose newest non-sensitive backup is not the approved baseline."""
+    devices = (await session.execute(select(Device).where(Device.deleted_at.is_(None)).order_by(Device.name))).scalars().all()
+    out = []
+    for device in devices:
+        latest = await session.scalar(
+            select(Backup).where(Backup.device_id == device.id, Backup.sensitive.is_(False)).order_by(Backup.version.desc()).limit(1)
+        )
+        if latest is None or latest.id == device.baseline_backup_id:
+            continue
+        base = await session.get(Backup, device.baseline_backup_id) if device.baseline_backup_id else None
+        out.append({
+            "device_id": device.id,
+            "device_name": device.name,
+            "device_type": device.device_type,
+            "candidate_backup_id": latest.id,
+            "candidate_version": latest.version,
+            "candidate_created_at": iso(aware(latest.created_at)),
+            "baseline_backup_id": base.id if base else None,
+            "baseline_version": base.version if base else None,
+            "first_baseline": base is None,
+        })
+    return out
+
+
+@router.get("/backups/{backup_id}/triage")
+async def baseline_triage(backup_id: str, session: AsyncSession = Depends(get_session),
+                          _: User = Depends(require_scope("baseline:triage", "viewer"))) -> dict:
+    row = await session.get(Backup, backup_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="backup not found")
+    if row.sensitive:
+        raise HTTPException(status_code=403, detail="sensitive backups are triaged by an admin")
+    _device, _base, report = await _baseline_triage(session, row)
+    return report
+
+
+@router.get("/devices/{device_id}/backup-history")
+async def backup_history(device_id: str, start: str, limit: int = 30, session: AsyncSession = Depends(get_session),
+                         _: User = Depends(require_scope("baseline:triage", "viewer"))) -> dict:
+    """Version verdicts for the /isaac button (docs/adr/0037): walk this device's non-sensitive backups from ``start``
+    down to the approved baseline, newest first, and say per version whether it is intact now and whether it has a
+    security-relevant (or unclassified) change against the approved baseline. ``good`` = intact and no such change.
+    Read-only; sensitive backups are never listed."""
+    device = await _active_device(session, device_id)
+    limit = min(max(limit, 1), 60)
+    first = await session.scalar(select(Backup).where(Backup.id == start, Backup.device_id == device.id, Backup.sensitive.is_(False)))
+    if first is None:
+        raise HTTPException(status_code=404, detail="that backup is not one of this device's scannable backups")
+    rows = (await session.execute(
+        select(Backup).where(Backup.device_id == device.id, Backup.sensitive.is_(False), Backup.version <= first.version)
+        .order_by(Backup.version.desc()).limit(limit + 1)
+    )).scalars().all()
+    base = await session.get(Backup, device.baseline_backup_id) if device.baseline_backup_id else None
+    if base is not None and not base.approved:
+        base = None
+    cut = None
+    for index, row in enumerate(rows):
+        if base is not None and row.id == base.id:
+            cut = index + 1                      # the baseline is the last version listed
+            break
+    truncated = len(rows) > limit and (cut is None or cut > limit)      # more versions below what is listed
+    rows = rows[:min(cut, limit)] if cut is not None else rows[:limit]
+    versions = []
+    for row in rows:
+        integrity, _code = await asyncio.to_thread(verify_backup_by_id, get_settings().data_dir, row.id)
+        _device, _base, report = await _baseline_triage(session, row)
+        counts = report.get("counts") or {}
+        security_total = int(counts.get("security", 0)) + int(counts.get("unclassified", 0))
+        intact = bool(integrity.get("ok"))
+        versions.append({
+            "backup_id": row.id,
+            "version": row.version,
+            "created_at": iso(aware(row.created_at)),
+            "baseline": base is not None and row.id == base.id,
+            "approved": bool(row.approved),
+            "intact": intact,
+            "integrity_notes": [str(n)[:200] for n in (integrity.get("notes") or [])[:5]],
+            "triage_verdict": report.get("verdict"),
+            "security_total": security_total,
+            "good": intact and security_total == 0,
+        })
+    return {"device_id": device.id, "device_name": device.name, "start_backup_id": first.id, "start_version": first.version,
+            "baseline_backup_id": base.id if base else None, "baseline_version": base.version if base else None,
+            "truncated": truncated, "versions": versions}
+
+
+@router.post("/backups/{backup_id}/baseline/triage-approve")
+async def triage_approve_baseline(backup_id: str, body: TriageApproveIn, request: Request,
+                                  session: AsyncSession = Depends(get_session),
+                                  actor: User = Depends(require_scope("baseline:approve", "admin"))) -> dict:
+    """Approve a pending baseline after server-side diff triage (docs/adr/0029).
+
+    Agents may approve only volatile/config-only diffs. Security or unclassified changes stay pending for an admin,
+    unless the token has baseline:override and the call sets override (audited as an override)."""
+    row = await session.get(Backup, backup_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="backup not found")
+    if row.sensitive:
+        raise HTTPException(status_code=403, detail="sensitive backups are approved by an admin")
+    if row.approved:
+        raise HTTPException(status_code=409, detail="this backup is already the baseline")
+    device, base, report = await _baseline_triage(session, row)
+    if base is not None and row.version <= base.version:
+        raise HTTPException(status_code=409, detail="only a backup newer than the current baseline can be approved here")
+    if body.expected_triage_hash and body.expected_triage_hash != report["triage_hash"]:
+        raise HTTPException(status_code=409, detail="triage changed since you read it; triage again")
+    is_agent = actor.role == "agent"
+    scopes = getattr(request.state, "agent_scopes", set())
+    detail = {"device": device.name, "version": row.version, "from_version": base.version if base else None,
+              "reason": body.reason, "override": False, "triage": triage_summary(report),
+              "via": "agent_token" if is_agent else "admin"}
+    if report["verdict"] != "agent_approvable":
+        allowed = body.override and (not is_agent or "baseline:override" in scopes)
+        if not allowed:
+            session.add(AuditEvent(actor=actor.username, action="baseline.triage_refused", target_type="backup",
+                                   target_id=row.id, detail_json=dumps(detail), source_ip=client_ip(request)))
+            await session.commit()
+            why = report["reason"]
+            if body.override:
+                why += "; override needs the baseline:override scope"
+            raise HTTPException(status_code=409, detail={"message": f"left pending for an admin: {why}",
+                                                         "triage": triage_summary(report)})
+        detail["override"] = True
+    others = (await session.execute(select(Backup).where(Backup.device_id == device.id, Backup.approved.is_(True)))).scalars().all()
+    for other in others:
+        other.approved = False
+    row.approved = True
+    device.baseline_backup_id = row.id
+    device.updated_at = utcnow()
+    action = "baseline.override_approved" if detail["override"] else "baseline.triage_approved"
+    session.add(AuditEvent(actor=actor.username, action=action, target_type="backup", target_id=row.id,
+                           detail_json=dumps(detail), source_ip=client_ip(request)))
+    out = _backup_out(row)
+    out["triage"] = triage_summary(report)
+    out["override"] = detail["override"]
+    return out
+
+
+def _agent_token_out(row: AgentToken) -> dict:
+    return {
+        "id": row.id,
+        "name": row.name,
+        "scopes": [s for s in row.scopes.split(",") if s],
+        "created_by": row.created_by,
+        "created_at": iso(aware(row.created_at)),
+        "expires_at": iso(aware(row.expires_at)) if row.expires_at else None,
+        "last_used_at": iso(aware(row.last_used_at)) if row.last_used_at else None,
+        "revoked_at": iso(aware(row.revoked_at)) if row.revoked_at else None,
+    }
+
+
+async def create_agent_token(session: AsyncSession, *, name: str, scopes: list[str] | None, expires_days: int | None,
+                             actor: str, source_ip: str = "") -> tuple[AgentToken, str]:
+    from datetime import timedelta
+
+    if not name.replace("-", "").replace("_", "").isalnum():
+        raise HTTPException(status_code=400, detail="name may use letters, digits, - and _")
+    try:
+        clean = normalize_scopes(scopes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    token_id = new_id()
+    token = new_agent_token(token_id)
+    row = AgentToken(id=token_id, name=name, token_hash=agent_token_hash(token), scopes=",".join(clean),
+                     created_by=actor, expires_at=(utcnow() + timedelta(days=expires_days)) if expires_days else None)
+    session.add(row)
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="an agent token with that name exists; revoke it first") from exc
+    session.add(AuditEvent(actor=actor, action="agent_token.created", target_type="agent_token", target_id=row.id,
+                           detail_json=dumps({"name": name, "scopes": clean, "expires_days": expires_days}),
+                           source_ip=source_ip))
+    return row, token
+
+
+@router.get("/agent-tokens")
+async def list_agent_tokens(session: AsyncSession = Depends(get_session), _: User = Depends(require("admin"))) -> list[dict]:
+    rows = (await session.execute(select(AgentToken).order_by(AgentToken.name))).scalars().all()
+    return [_agent_token_out(row) for row in rows]
+
+
+@router.post("/agent-tokens", status_code=201)
+async def add_agent_token(body: AgentTokenIn, request: Request, session: AsyncSession = Depends(get_session),
+                          actor: User = Depends(require("admin"))) -> dict:
+    row, token = await create_agent_token(session, name=body.name, scopes=body.scopes, expires_days=body.expires_days,
+                                          actor=actor.username, source_ip=client_ip(request))
+    out = _agent_token_out(row)
+    out["token"] = token  # shown once; only its hash is stored
+    return out
+
+
+@router.delete("/agent-tokens/{token_id}")
+async def revoke_agent_token(token_id: str, request: Request, session: AsyncSession = Depends(get_session),
+                             actor: User = Depends(require("admin"))) -> dict:
+    row = await session.get(AgentToken, token_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="agent token not found")
+    if row.revoked_at is None:
+        row.revoked_at = utcnow()
+        session.add(AuditEvent(actor=actor.username, action="agent_token.revoked", target_type="agent_token",
+                               target_id=row.id, detail_json=dumps({"name": row.name}), source_ip=client_ip(request)))
+    return _agent_token_out(row)
 
 
 @router.post("/devices/{device_id}/restore", status_code=202)
@@ -1048,6 +1406,20 @@ async def cancel_job(job_id: str, request: Request, session: AsyncSession = Depe
     return _job_out(job)
 
 
+@router.get("/devices/{device_id}/audit-events")
+async def device_audit_events(device_id: str, since: str | None = None, until: str | None = None,
+                             limit: str | None = None, _: User = Depends(require("viewer"))) -> dict:
+    """Read-only audit events for one device (same JSON as `hcms audit-events`)."""
+    report, code = await asyncio.to_thread(audit_events, get_settings().data_dir, device_id, since, until, limit)
+    if code == 1:
+        notes = [str(n) for n in report.get("notes", [])]
+        if any(n.startswith("device not found:") for n in notes):
+            raise HTTPException(status_code=404, detail="device not found")
+        if any(n.startswith("invalid ") for n in notes):
+            raise HTTPException(status_code=422, detail=notes)
+    return report
+
+
 @router.get("/audit")
 async def audit_log(limit: int = 100, session: AsyncSession = Depends(get_session), _: User = Depends(require("viewer"))) -> list[dict]:
     limit = min(max(limit, 1), 500)
@@ -1082,4 +1454,13 @@ async def dashboard(session: AsyncSession = Depends(get_session), _: User = Depe
         "mode": get_settings().mode,
         "version": "0.1.0",
         "device_types": list(DEVICE_TYPES),
+    }
+
+
+@router.get("/ui-config")
+async def ui_config(_: User = Depends(require("viewer"))) -> dict:
+    """Non-secret UI configuration: whether the /isaac button is wired to the agent box."""
+    return {
+        "isaac_button": isaac_button.configured(get_settings()),
+        "ana_button": ana_button.configured(get_settings()),
     }

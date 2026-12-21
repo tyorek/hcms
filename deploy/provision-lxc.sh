@@ -10,6 +10,7 @@
 #   HCMS_CT_IP       address with prefix, documentation example 192.0.2.20/24
 #   HCMS_CT_GW       gateway, documentation example 192.0.2.1
 #   HCMS_VLAN_TAG    optional VLAN tag on net0, for example 99
+#   HCMS_STORE_STORAGE  optional storage id for the backup store disk (default: HCMS_STORAGE); HCMS_STORE_GB size in GB (default 50)
 set -euo pipefail
 
 DRY=0
@@ -45,6 +46,7 @@ CMD=(
   --memory "${HCMS_MEMORY:-2048}"
   --swap 512
   --rootfs "${HCMS_STORAGE}:8"
+  --mp0 "${HCMS_STORE_STORAGE:-$HCMS_STORAGE}:${HCMS_STORE_GB:-50},mp=/var/lib/hcms/store,backup=1"
   --net0 "name=eth0,bridge=${HCMS_BRIDGE},ip=${HCMS_CT_IP},gw=${HCMS_CT_GW},firewall=1${HCMS_VLAN_TAG:+,tag=${HCMS_VLAN_TAG}}"
   --features nesting=0
   --onboot 1

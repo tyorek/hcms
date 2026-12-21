@@ -10,7 +10,13 @@ import jwt
 from hcms.util import utcnow
 
 ROLES = ("viewer", "operator", "admin")
-ROLE_RANK = {"viewer": 1, "operator": 2, "admin": 3}
+# "agent" is the role of an agent API token (docs/adr/0029). It ranks below viewer, so every
+# require("viewer"|"operator"|"admin") endpoint refuses it; only endpoints that name an agent scope accept it.
+# It is not in ROLES, so no user account can be given it.
+ROLE_RANK = {"agent": 0, "viewer": 1, "operator": 2, "admin": 3}
+AGENT_TOKEN_PREFIX = "hcmsa_"
+AGENT_SCOPES = ("baseline:triage", "baseline:approve", "baseline:override")
+DEFAULT_AGENT_SCOPES = ("baseline:triage", "baseline:approve")
 MIN_PASSWORD = 10
 
 _failures: dict[str, list[float]] = defaultdict(list)
@@ -77,3 +83,34 @@ def rate_limit_clear(key: str) -> None:
 
 def reset_rate_limits() -> None:
     _failures.clear()
+
+
+def new_agent_token(token_id: str) -> str:
+    import secrets
+
+    return f"{AGENT_TOKEN_PREFIX}{token_id}_{secrets.token_urlsafe(32)}"
+
+
+def agent_token_hash(token: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def parse_agent_token(token: str) -> str | None:
+    """Return the token id from 'hcmsa_<id>_<secret>', or None if it is not an agent token."""
+    if not token.startswith(AGENT_TOKEN_PREFIX):
+        return None
+    rest = token[len(AGENT_TOKEN_PREFIX):]
+    token_id, sep, secret = rest.partition("_")
+    if not sep or len(token_id) != 32 or not token_id.isalnum() or len(secret) < 32:
+        return None
+    return token_id
+
+
+def normalize_scopes(scopes) -> list[str]:
+    items = [str(item).strip() for item in (scopes or DEFAULT_AGENT_SCOPES) if str(item).strip()]
+    unknown = [item for item in items if item not in AGENT_SCOPES]
+    if unknown:
+        raise ValueError(f"unknown scope(s): {', '.join(unknown)}")
+    return sorted(set(items), key=AGENT_SCOPES.index)

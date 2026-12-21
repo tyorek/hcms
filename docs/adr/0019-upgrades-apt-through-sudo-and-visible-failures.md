@@ -23,3 +23,9 @@ The Compliance and upgrades page could never get past a dry-run in the lab. Four
 * Applied live 2026-12-06 by copying the changed files into the current release and its site-packages (backup `/root/hcms-before-claude-20261206.tgz` on CT 120); the next `deploy/install.sh` carries them normally. `hcms-apt` installed on CTs 100, 104, 105, 107, 110, 111, 112, 113, 120, 210 and VMs 106, 108; primenodetls (CT 103) enrolled the same way. bunode1, bunode2 and buauth on pibox were done by hand the same day. claude workspace ADR hcms-operations 0003.
 * Devices with metadata `upgrade: false` (pibox) are skipped in plan and apply and shown as skipped; failure reasons prefer the failed command's stderr over Ansible's generic "non-zero return code".
 * The upgrade panel shows live progress: a 0-100% bar, the server being worked on, pass/fail per server and the job log, from one "[i/n] name: ..." log line per server written by the orchestrator.
+
+## Standing rules
+
+These apply to Grok, Dani and Tim. Recorded 2026-12-11 from this accepted ADR (Grok workspace rescan; not yet reviewed by the admin).
+
+- SR-068 (Active): Run HCMS package upgrades through its own apt-get path (sudoers hcms-apt, playbooks without become). When a dry-run fails, read the per-device reason before applying, skip devices with metadata `upgrade: false` (pibox), and do not upgrade by hand outside HCMS without telling the admin.

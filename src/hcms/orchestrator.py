@@ -118,6 +118,9 @@ async def finish_job(job_id: str, status: str, message: str, result: dict) -> No
             job.progress = 100
         session.add(JobLog(job_id=job_id, level="error" if status == "failed" else "info", message=redact(message)[:4000]))
         await session.commit()
+    # lab-automation-plan 0040: failed jobs -> /ana, flagged pending baselines / drift -> read-only /isaac, in the background.
+    from hcms import auto_triage
+    auto_triage.schedule_job(job_id)
 
 
 async def load_job(job_id: str) -> JobView:
@@ -234,6 +237,8 @@ async def handle_backup(job_id: str) -> None:
     if expiries:
         payload.metadata = {**payload.metadata, "expiries": expiries}
         await _merge_meta(device.id, {"expiries": expiries})
+    if isinstance(payload.metadata.get("apt"), dict):
+        await _merge_meta(device.id, {"apt": payload.metadata["apt"]})
     if view.dry_run:
         await finish_job(
             job_id,
@@ -422,6 +427,8 @@ async def recompute_compliance_from_stored() -> list[dict]:
                 }
             )
         await session.commit()
+    from hcms import auto_triage
+    await auto_triage.check_compliance_results(summaries)
     return summaries
 
 
@@ -437,6 +444,9 @@ async def collect_compliance(device: DeviceCtx, *, job_id: str | None = None) ->
     payload = await driver.backup(device, secret, sensitive=False, dry_run=False)
     if job_id:
         await set_progress(job_id, 70, "comparing against the approved baseline")
+    if isinstance(payload.metadata.get("apt"), dict):
+        await _merge_meta(device.id, {"apt": payload.metadata["apt"]})
+        device.meta["apt"] = payload.metadata["apt"]
     facts = await driver.facts(device, secret)
     report = evaluate(device.device_type, payload.files, facts, await _baseline_files(device.id))
     result_id = new_id()
@@ -642,6 +652,25 @@ async def handle_upgrade_apply(job_id: str) -> None:
             await finish_job(job_id, "failed", f"stopped before {device.name}", {"steps": results, "stopped": device.name})
             await audit(view.created_by, "upgrade.stopped", "device", device.id, {"stage": "pre-health"})
             return
+        pre_backup = None
+        if is_backup_capable(device.device_type):
+            # Pre-change backup (docs/adr/0030). No backup, no upgrade: a failure stops the rollout here.
+            await set_progress(job_id, base, f"{tag}: pre-upgrade backup")
+            try:
+                payload = await driver.backup(device, secret, sensitive=False, dry_run=False)
+                payload.metadata = {**payload.metadata, "upgrade_job_id": job_id}
+                pre_backup = await save_backup(device, payload, reason="pre-upgrade", job_id=job_id)
+                if isinstance(payload.metadata.get("apt"), dict):
+                    await _merge_meta(device.id, {"apt": payload.metadata["apt"]})
+            except Exception as exc:  # noqa: BLE001 - any failure must stop before the change
+                why = str(exc)[:200] or type(exc).__name__
+                await set_progress(job_id, base, f"{tag}: FAILED: pre-upgrade backup ({why}); rollout stopped")
+                results.append({"device": device.name, "device_id": device.id, "ok": False, "stage": "pre-backup", "detail": why})
+                await finish_job(job_id, "failed", f"stopped before {device.name}: pre-upgrade backup failed", {"steps": results, "stopped": device.name})
+                await audit(view.created_by, "upgrade.stopped", "device", device.id, {"stage": "pre-backup"})
+                return
+            await audit(view.created_by, "backup.completed", "backup", pre_backup["id"],
+                        {"device": device.name, "version": pre_backup["version"], "reason": "pre-upgrade"})
         await set_progress(job_id, base + max(1, int(50 / total)), f"{tag}: upgrading")
         if device.device_type in {"proxmox", "opnsense"} or is_simulated(device):
             outcome = await driver.upgrade(device, secret, dry_run=False)
@@ -657,6 +686,8 @@ async def handle_upgrade_apply(job_id: str) -> None:
                 "detail": outcome.get("output") or outcome.get("version") or "",
                 "post_health_ok": post.ok,
                 "post_health": post.detail,
+                "pre_backup_id": pre_backup["id"] if pre_backup else None,
+                "pre_backup_version": pre_backup["version"] if pre_backup else None,
             }
         )
         if not outcome.get("ok") or not post.ok:

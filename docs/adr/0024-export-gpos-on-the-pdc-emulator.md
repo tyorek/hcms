@@ -18,3 +18,9 @@ A DC that is not the PDC emulator reports the PDC's name instead of exporting. H
 * A non-PDC backup needs the PDC reachable for its GPOs.
 * `tests/test_addc_pdc_gpo.py`.
 * Also fixed here: Windows zipped every AD backup with backslash paths, so `metadata/*-error.txt` warnings never showed and GPO restore found no GPO files. Paths are normalised on the way in and for older stored backups.
+
+## Standing rules
+
+These apply to Grok, Dani and Tim. Recorded 2026-12-11 from this accepted ADR (Grok workspace rescan; not yet reviewed by the admin).
+
+- SR-073 (Active): Run Group Policy exports on the PDC emulator (a non-PDC DC hands off to it). Do not run Backup-GPO from another DC, which makes the PDC log anonymous NTLM V1 logons.

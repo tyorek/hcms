@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tarfile
 from io import BytesIO
 
@@ -10,6 +11,7 @@ from hcms.drivers.common import is_simulated, maybe_delay, reject_live_injection
 from hcms.drivers.fixtures import default_files
 from hcms.drivers.simlab import get_lab
 from hcms.drivers.ssh import SSHSession, quote_cmd
+from hcms.aptstatus import parse_apt_status
 from hcms.util import confirm_phrase
 
 DEFAULT_HELPER = "/usr/local/sbin/hcms-linux-collect"
@@ -40,6 +42,28 @@ def untar_collection(blob: bytes) -> dict[str, bytes]:
     return files
 
 
+_OSSEC_DROP = re.compile(r"(^|/)(client\.keys|authd\.pass|sslmanager[^/]*|[^/]+\.(key|pem|cdb)|merged\.mg)$")
+_OSSEC_XML_SECRET = re.compile(rb"<(key|password|auth_pass|api_key|token)>[^<]*</")
+
+
+def scrub_ossec(files: dict[str, bytes]) -> list[str]:
+    """Defence in depth for /var/ossec collection (docs/adr/0030): drop key material, blank inline secrets.
+
+    The helper already excludes these; this guards against an old or modified helper on the host."""
+    dropped = []
+    for name in list(files):
+        if not name.startswith("var/ossec/"):
+            continue
+        if name.startswith(("var/ossec/logs/", "var/ossec/queue/", "var/ossec/var/", "var/ossec/stats/",
+                            "var/ossec/api/configuration/security/")) or _OSSEC_DROP.search(name):
+            files.pop(name)
+            dropped.append(name)
+            continue
+        if name.endswith((".conf", ".xml")):
+            files[name] = _OSSEC_XML_SECRET.sub(lambda m: b"<" + m.group(1) + b">REDACTED</", files[name])
+    return dropped
+
+
 class LinuxDriver:
     type_name = "linux"
 
@@ -67,6 +91,13 @@ class LinuxDriver:
             raise DriverError(stderr.decode("utf-8", "replace")[:400] or f"{helper} failed")
         files = untar_collection(stdout)
         warnings = ["Linux restore is a runbook. Password databases, private keys, and application DB files are not collected."]
+        dropped = scrub_ossec(files)
+        if dropped:
+            warnings.append(f"dropped {len(dropped)} Wazuh key/runtime file(s) the helper should not have sent; update the helper")
+        metadata: dict = {"read_only": True, "helper": helper}
+        apt = parse_apt_status(files)
+        if apt is not None:
+            metadata["apt"] = apt
         # Unprivileged status probes; no sudo rule needed.
         status_cmd = (
             "s=$(timedatectl show -p NTPSynchronized --value 2>/dev/null); "
@@ -82,7 +113,7 @@ class LinuxDriver:
                 warnings.append("host status probe returned no data")
         except Exception as exc:  # noqa: BLE001 - status is best effort
             warnings.append(f"host status probe failed: {str(exc)[:120]}")
-        return BackupPayload(files=files, metadata={"read_only": True, "helper": helper}, sensitive=False, warnings=warnings)
+        return BackupPayload(files=files, metadata=metadata, sensitive=False, warnings=warnings)
 
     async def plan_restore(self, device: DeviceCtx, secret: dict, files: dict[str, bytes], *, scope: str, options: dict) -> RestorePlan:
         del secret, files, scope, options
@@ -104,7 +135,11 @@ class LinuxDriver:
         del secret
         if is_simulated(device):
             return dict(get_lab().ensure(device).facts)
-        return {"updates_pending": None, "version": device.meta.get("version"), "channel": "apt"}
+        apt = device.meta.get("apt") if isinstance(device.meta.get("apt"), dict) else None
+        out = {"updates_pending": apt.get("upgradable") if apt else None, "version": device.meta.get("version"), "channel": "apt"}
+        if apt:
+            out["apt"] = apt
+        return out
 
     async def health(self, device: DeviceCtx, secret: dict) -> Check:
         del secret

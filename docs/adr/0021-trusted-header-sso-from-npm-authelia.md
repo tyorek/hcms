@@ -24,3 +24,9 @@ Settings: `HCMS_SSO_USERS`, `HCMS_SSO_PROXY_SECRET` or `HCMS_SSO_PROXY_SECRET_FI
 * Anyone who can send requests with the secret can act as a listed user, so the secret stays only in /etc/hcms and NPM's root-only snippet.
 * `tests/test_sso.py` (6 cases). Two existing failures (`test_winrm_ps_applies_overall_timeout`, `test_compliance_baseline_and_serial_upgrade`) fail the same without this change.
 * Deployed 2026-12-07 by replacing `api.py` and `config.py` in the live release's site-packages on the HCMS container; backup `/root/hcms-before-claude-20261207-sso.tgz`. Not committed; committed with the next batch.
+
+## Standing rules
+
+These apply to Grok, Dani and Tim. Recorded 2026-12-11 from this accepted ADR (Grok workspace rescan; not yet reviewed by the admin).
+
+- SR-070 (Active): The HCMS SSO proxy secret exists only in /etc/hcms/sso-proxy.secret and NPM's root-only snippet. Never put it in chat, git, the inventory or the workspace, and never edit NPM's database to change it.

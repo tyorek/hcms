@@ -84,6 +84,7 @@ if [[ ! -f /etc/hcms/hcms.env ]]; then
   run install -m 0600 "${ROOT}/.env.example" /etc/hcms/hcms.env
   say "Wrote /etc/hcms/hcms.env from the example. Edit it before the first real backup."
 fi
+run install -m 0755 "${ROOT}/deploy/ssh/hcms-verify-forced-cmd.sh" /usr/local/bin/hcms-verify-forced-cmd
 run install -m 0644 "${ROOT}/deploy/hcms.service" /etc/systemd/system/hcms.service
 run systemctl daemon-reload
 run systemctl enable --now hcms.service

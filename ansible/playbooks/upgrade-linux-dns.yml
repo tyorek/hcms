@@ -14,7 +14,8 @@
       when: upgrade_method | default('apt') == 'apt'
 
     - name: Pending upgrades (simulation, also in the dry-run)
-      ansible.builtin.command: sudo -n /usr/bin/apt-get -s upgrade
+      ansible.builtin.command: >-
+        sudo -n /usr/bin/apt-get -s {{ '--with-new-pkgs' if (apt_with_new_pkgs | default(true) | bool) else '' }} upgrade
       check_mode: false
       changed_when: false
       register: apt_sim
@@ -22,14 +23,15 @@
 
     - name: Show what would be upgraded
       ansible.builtin.debug:
-        msg: "{{ apt_sim.stdout_lines | select('match', '^Inst ') | list | length }} package(s): {{ apt_sim.stdout_lines | select('match', '^Inst ') | map('split', ' ') | map(attribute=1) | join(', ') }}"
+        msg: "{{ apt_sim.stdout_lines | select('match', '^Inst ') | list | length }} package(s): {{ apt_sim.stdout_lines | select('match', '^Inst ') | map('split', ' ') | map(attribute=1) | join(', ') }} | with-new-pkgs={{ apt_with_new_pkgs | default(true) | bool }} | {{ apt_sim.stdout_lines | select('search', ' newly installed, ') | first | default('no summary') }} | kept back: {{ (apt_sim.stdout | regex_search('kept back:\\n((?:  .*(?:\\n|$))+)', '\\1') or ['none']) | first | split | join(' ') }}"
       when: upgrade_method | default('apt') == 'apt'
 
     # hcms-backup may run only apt-get as root (sudoers hcms-linux / hcms-unbound); no become.
     - name: Apply safe package upgrades
       ansible.builtin.command: >-
         sudo -n DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y -q
-        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold
+        {{ '--with-new-pkgs' if (apt_with_new_pkgs | default(true) | bool) else '' }} upgrade
       register: apt_result
       changed_when: "'0 upgraded, 0 newly installed' not in apt_result.stdout"
       when: upgrade_method | default('apt') == 'apt' and (hcms_apply | bool) and not ansible_check_mode

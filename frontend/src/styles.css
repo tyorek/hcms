@@ -162,3 +162,4 @@ details.files { font-size: 12px; max-width: 360px; }
 details.files summary { cursor: pointer; color: var(--muted); }
 details.files div { overflow-wrap: anywhere; padding: 2px 0; }
 a.btn-ghost { display: inline-block; text-decoration: none; }
+.integrity-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px 16px; margin: 10px 0; font-size: 13px; }
