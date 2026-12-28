@@ -13,6 +13,15 @@ async function waitJob(id: string, attempts = 400): Promise<Job> {
   throw new Error("the job is still running; check the Jobs page")
 }
 
+
+// Confirmation phrases are compared loosely on spacing and case, then sent back exactly as the server issued them.
+// The Confirm upgrade button used to stay disabled until the typed text matched character for character, and
+// .btn-danger had no disabled style, so a small mismatch looked like a dead button and no request was sent.
+function confirmationMatches(typed: string, expected: string): boolean {
+  const norm = (value: string) => value.trim().replace(/\s+/g, ' ').toUpperCase()
+  return expected.length > 0 && norm(typed) === norm(expected)
+}
+
 function useShell() {
   return useOutletContext<ShellContext>()
 }
@@ -903,12 +912,16 @@ export function CompliancePage() {
 
   async function confirm() {
     if (!plan) return
+    if (!confirmationMatches(phrase, expected)) {
+      setError(expected ? `Nothing was sent. Type ${expected} to confirm the upgrade.` : "Nothing was sent. The dry-run did not return a confirmation phrase.")
+      return
+    }
     setBusy("confirm")
     setError("")
     try {
       const queued = await api<Job>("/api/upgrades/confirm", {
         method: "POST",
-        body: JSON.stringify({ plan_job_id: plan.id, confirm_text: phrase }),
+        body: JSON.stringify({ plan_job_id: plan.id, confirm_text: expected }),
       })
       setLive({ id: queued.id, title: "Upgrade" })
       setPlan(null)
@@ -1012,9 +1025,17 @@ export function CompliancePage() {
             {Boolean(plan.result.executable) && me.role === "admin" && (
               <div className="grid" style={{ marginTop: 12 }}>
                 <label className="field">Type {expected}
-                  <input value={phrase} onChange={(event) => setPhrase(event.target.value)} autoComplete="off" />
+                  <input
+                    value={phrase}
+                    onChange={(event) => setPhrase(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void confirm() } }}
+                    autoComplete="off"
+                  />
                 </label>
-                <button className="btn-danger" type="button" disabled={phrase !== expected || busy === "confirm"} onClick={() => void confirm()}>Confirm upgrade</button>
+                {phrase.trim() !== "" && !confirmationMatches(phrase, expected) && (
+                  <p className="muted">This does not match {expected} yet. Confirm upgrade will say so instead of doing nothing.</p>
+                )}
+                <button className="btn-danger" type="button" disabled={busy === "confirm"} onClick={() => void confirm()}>Confirm upgrade</button>
               </div>
             )}
             {me.role !== "admin" && <Banner kind="warn">Only an admin can confirm an upgrade.</Banner>}

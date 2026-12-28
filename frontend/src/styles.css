@@ -96,7 +96,7 @@ tr.on td { background: var(--accent-dim); }
   white-space: nowrap; flex: 0 0 auto;
 }
 .btn { background: var(--accent); color: var(--accent-ink); font-weight: 680; }
-.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn:disabled, .btn-ghost:disabled, .btn-danger:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn-ghost { background: transparent; border-color: var(--line); color: var(--text); }
 .btn-danger { background: transparent; border-color: rgba(240, 113, 120, 0.5); color: var(--bad); }
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 180px; }
