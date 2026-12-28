@@ -1,16 +1,49 @@
 ---
 # `raw` does not honor Ansible check mode, so the install task is gated on
-# hcms_apply. Dry-runs only check for updates.
+# hcms_apply. The read-only check sets check_mode: false so a dry-run runs it.
+#
+# Ansible's SSH connection adds -tt (a PTY) by default. RouterOS treats a PTY
+# session as interactive: `check-for-updates` stops at its pager
+# ("[Q quit|D dump|C-z pause]"), and even `check-for-updates once` drops back to
+# the RouterOS prompt, so the session never closes and ansible-playbook hangs.
+# ansible_ssh_use_tty: false runs the commands without a PTY; they then exit on
+# their own (verified on RouterOS 7.24.7).
 - name: RouterOS package update
   hosts: mikrotik
   serial: 1
   gather_facts: false
+  vars:
+    ansible_ssh_use_tty: false
   tasks:
     - name: Check the RouterOS update channel
-      ansible.builtin.raw: /system package update check-for-updates
+      ansible.builtin.raw: /system package update check-for-updates once
       changed_when: false
+      check_mode: false
 
+    # `install` downloads the packages and reboots the router, which drops the
+    # SSH session. Ansible reports that drop (ssh exit 255) as unreachable.
+    # The check above already reached the router, so treat the drop as the
+    # expected reboot; the verification below decides whether it worked.
     - name: Install RouterOS updates
       ansible.builtin.raw: /system package update install
+      register: ros_install
       when: hcms_apply | bool
       changed_when: true
+      ignore_unreachable: true
+      failed_when:
+        - not (ros_install.unreachable | default(false))
+        - ros_install.rc | default(0) != 0
+
+    - name: Wait for RouterOS to come back after the update reboot
+      ansible.builtin.wait_for_connection:
+        delay: 15
+        timeout: 300
+        connect_timeout: 10
+      when: hcms_apply | bool
+
+    - name: Confirm no RouterOS update is still pending
+      ansible.builtin.raw: /system package update print
+      register: ros_after
+      changed_when: false
+      when: hcms_apply | bool
+      failed_when: (ros_after.rc | default(1) != 0) or ('New version is available' in (ros_after.stdout | default('')))

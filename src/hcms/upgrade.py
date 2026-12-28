@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 from pathlib import Path
 
 from hcms.config import get_settings
@@ -15,6 +16,11 @@ PLAYBOOKS = {
     "linux": "upgrade-linux-hosts.yml",
     "proxmox": "upgrade-pve.yml",
 }
+# A playbook that never returns (RouterOS held the SSH session open on 2026-12-28) must not leave
+# the job running forever. Long enough for a download, install, reboot and wait_for_connection.
+PLAYBOOK_TIMEOUT_S = 900
+
+
 GROUPS = {
     "mikrotik": "mikrotik",
     "ad_dc": "domain_controllers",
@@ -114,6 +120,20 @@ def playbook_env(device: DeviceCtx) -> dict:
     return env
 
 
+def _stop_playbook(proc) -> None:
+    """Stop ansible-playbook and the ssh sessions it started."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            return
+        except (ProcessLookupError, PermissionError):
+            pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+
+
 async def run_playbook(device: DeviceCtx, secret: dict, *, check: bool) -> dict:
     import asyncio
     import json
@@ -151,21 +171,42 @@ async def run_playbook(device: DeviceCtx, secret: dict, *, check: bool) -> dict:
     ]
     if check:
         cmd.extend(["--check", "--diff"])
+    spawn: dict = {"start_new_session": True} if os.name == "posix" else {}
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env=playbook_env(device),
+        **spawn,
     )
-    stdout, _ = await proc.communicate()
+    timed_out = False
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=PLAYBOOK_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        timed_out = True
+        _stop_playbook(proc)
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+        except asyncio.TimeoutError:
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            stdout = b""
+            await proc.wait()
     text = stdout.decode("utf-8", "replace")
     # Do not echo extra.json. Inventory has no password; still drop key paths from the stored tail if present.
     if key_file:
         text = text.replace(key_file, "[key-file]")
-    ok = proc.returncode == 0
+    ok = proc.returncode == 0 and not timed_out
+    if timed_out:
+        reason = f"ansible-playbook timed out after {PLAYBOOK_TIMEOUT_S}s and was stopped"
+    else:
+        reason = "" if ok else failure_reason(text, proc.returncode or -1)
     return {
         "ok": ok,
-        "reason": "" if ok else failure_reason(text, proc.returncode),
+        "reason": reason,
         "runner": "ansible",
         "check": check,
         "playbook": PLAYBOOKS[device.device_type],
