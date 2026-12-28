@@ -13,7 +13,9 @@ def test_confirm_upgrade_button_is_not_silently_disabled_on_phrase_mismatch():
     assert "function confirmationMatches" in page
     assert 'disabled={phrase !== expected || busy === "confirm"}' not in page
     assert 'disabled={busy === "confirm"} onClick={() => void confirm()}>Confirm upgrade</button>' in page
-    assert "Nothing was sent. Type" in page
+    assert "Nothing was sent. Typed text is" in page
+    assert "Typed text is {phrase.trim()}" in page
+    assert "confirmNote" in page
     assert "confirm_text: expected" in page
     assert ".btn-danger:disabled" in css
 
@@ -51,3 +53,8 @@ async def test_confirm_multi_device_mikrotik_fabric_upgrade(hcms):
     steps = done["result"]["steps"]
     assert [step["device"] for step in steps] == ["ag01", "ag02", "ag03", "rb5009"]
     assert all(step["ok"] for step in steps)
+
+
+def test_index_html_is_revalidated():
+    text = Path("src/hcms/main.py").read_text(encoding="utf-8")
+    assert 'Cache-Control": "no-cache"' in text

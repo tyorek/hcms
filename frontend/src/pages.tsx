@@ -824,6 +824,7 @@ export function CompliancePage() {
   const [picked, setPicked] = useState<string[]>([])
   const [plan, setPlan] = useState<Job | null>(null)
   const [phrase, setPhrase] = useState("")
+  const [confirmNote, setConfirmNote] = useState("")
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [busy, setBusy] = useState("")
@@ -913,9 +914,12 @@ export function CompliancePage() {
   async function confirm() {
     if (!plan) return
     if (!confirmationMatches(phrase, expected)) {
-      setError(expected ? `Nothing was sent. Type ${expected} to confirm the upgrade.` : "Nothing was sent. The dry-run did not return a confirmation phrase.")
+      const note = expected ? `Nothing was sent. Typed text is ${phrase.trim() || "(empty)"}. Type ${expected} to confirm the upgrade.` : "Nothing was sent. The dry-run did not return a confirmation phrase."
+      setConfirmNote(note)
+      setError(note)
       return
     }
+    setConfirmNote("")
     setBusy("confirm")
     setError("")
     try {
@@ -1033,9 +1037,10 @@ export function CompliancePage() {
                   />
                 </label>
                 {phrase.trim() !== "" && !confirmationMatches(phrase, expected) && (
-                  <p className="muted">This does not match {expected} yet. Confirm upgrade will say so instead of doing nothing.</p>
+                  <p className="callout">Typed text is {phrase.trim()}. It must be {expected}.</p>
                 )}
                 <button className="btn-danger" type="button" disabled={busy === "confirm"} onClick={() => void confirm()}>Confirm upgrade</button>
+                {confirmNote && <p className="callout">{confirmNote}</p>}
               </div>
             )}
             {me.role !== "admin" && <Banner kind="warn">Only an admin can confirm an upgrade.</Banner>}

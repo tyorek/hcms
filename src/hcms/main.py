@@ -139,8 +139,9 @@ def create_app() -> FastAPI:
             if not str(candidate).startswith(str(directory.resolve())):
                 raise HTTPException(status_code=404, detail="not found")
             if candidate.is_file():
-                return FileResponse(candidate)
-            return FileResponse(index)
+                headers = {"Cache-Control": "no-cache"} if candidate.name == "index.html" else None
+                return FileResponse(candidate, headers=headers)
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     return app
 
