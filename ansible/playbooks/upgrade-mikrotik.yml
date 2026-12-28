@@ -34,16 +34,36 @@
         - not (ros_install.unreachable | default(false))
         - ros_install.rc | default(0) != 0
 
-    - name: Wait for RouterOS to come back after the update reboot
-      ansible.builtin.wait_for_connection:
+    # Not wait_for_connection: that uploads the ping module, and RouterOS has no
+    # Python (it failed with "syntax error" on ag01, 2026-12-28). wait_for from
+    # the HCMS node only opens a TCP connection to the SSH port.
+    - name: Wait for the RouterOS SSH port to come back after the update reboot
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: "{{ ansible_port | default(22) }}"
         delay: 15
         timeout: 300
         connect_timeout: 10
+        state: started
+      delegate_to: localhost
       when: hcms_apply | bool
 
-    - name: Confirm no RouterOS update is still pending
+    # The port opens before SSH logins are accepted, so retry the read-only print.
+    - name: Confirm RouterOS answers over SSH again
       ansible.builtin.raw: /system package update print
       register: ros_after
       changed_when: false
       when: hcms_apply | bool
-      failed_when: (ros_after.rc | default(1) != 0) or ('New version is available' in (ros_after.stdout | default('')))
+      retries: 12
+      delay: 10
+      until: (ros_after is not unreachable) and ((ros_after.rc | default(1)) == 0)
+      ignore_unreachable: true
+
+    - name: Confirm no RouterOS update is still pending
+      ansible.builtin.assert:
+        that:
+          - (ros_after.rc | default(1)) == 0
+          - "'New version is available' not in (ros_after.stdout | default(''))"
+        fail_msg: "RouterOS did not come back cleanly, or still reports a newer version"
+        success_msg: "RouterOS is back and no update is pending"
+      when: hcms_apply | bool

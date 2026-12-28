@@ -56,3 +56,23 @@ def test_run_playbook_stops_a_hung_playbook(monkeypatch, tmp_path):
     result = asyncio.run(upgrade.run_playbook(device, {}, check=False))
     assert result["ok"] is False
     assert "timed out" in result["reason"]
+
+
+def test_mikrotik_playbook_waits_without_python_on_routeros():
+    text = PLAYBOOK.read_text(encoding="utf-8")
+    play = _play()
+    names = [t["name"] for t in play["tasks"]]
+    # wait_for_connection uploads the ping module; RouterOS has no Python.
+    assert all("ansible.builtin.wait_for_connection" not in t for t in play["tasks"])
+    wait = next(t for t in play["tasks"] if "ansible.builtin.wait_for" in t)
+    assert wait["delegate_to"] == "localhost"
+    assert wait["ansible.builtin.wait_for"]["host"] == "{{ ansible_host }}"
+    assert wait["ansible.builtin.wait_for"]["state"] == "started"
+    ready = next(t for t in play["tasks"] if t["name"] == "Confirm RouterOS answers over SSH again")
+    assert ready["ansible.builtin.raw"] == "/system package update print"
+    assert ready["retries"] == 12 and ready["ignore_unreachable"] is True
+    # Ansible 2.19: an ignored unreachable result is counted as ignored, not unreachable,
+    # and ansible-playbook exits 0 when later tasks succeed (verified on CT 120).
+    assert "ansible.builtin.meta" not in names
+    verify = next(t for t in play["tasks"] if t["name"] == "Confirm no RouterOS update is still pending")
+    assert any("New version is available" in cond for cond in verify["ansible.builtin.assert"]["that"])
