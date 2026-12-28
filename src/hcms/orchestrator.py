@@ -561,9 +561,21 @@ def step_line(step: dict, pre_ok: bool = True) -> str:
     return "ok" + (f" ({m.group(1)} package(s))" if m else "")
 
 
+async def proxmox_last(ids: list[str]) -> list[str]:
+    """Keep the chosen order, but move Proxmox hosts to the end: their reboot restarts every guest, including HCMS."""
+    keyed = []
+    for device_id in ids:
+        try:
+            device = await load_device(device_id)
+            keyed.append((1 if device.device_type == "proxmox" else 0, device_id))
+        except Exception:  # noqa: BLE001 - unknown ids fail later with the normal error
+            keyed.append((0, device_id))
+    return [device_id for _, device_id in sorted(keyed, key=lambda item: item[0])]
+
+
 async def handle_upgrade_plan(job_id: str) -> None:
     view = await load_job(job_id)
-    ids = list(view.payload.get("device_ids") or [])
+    ids = await proxmox_last(list(view.payload.get("device_ids") or []))
     if not ids:
         raise JobError("no devices selected")
     steps = []
@@ -580,7 +592,7 @@ async def handle_upgrade_plan(job_id: str) -> None:
         if device.meta.get("upgrade") is False:
             # Inventory says this host is upgraded by hand (e.g. pibox): never part of an HCMS rollout.
             step = {"ok": True, "skipped": True, "reason": "skipped: marked upgrade=false, upgraded by hand"}
-        elif device.device_type in {"proxmox", "opnsense"} or is_simulated(device):
+        elif device.device_type == "opnsense" or is_simulated(device):
             step = await driver.upgrade(device, secret, dry_run=True)
         else:
             step = await run_playbook(device, secret, check=True)
@@ -630,7 +642,7 @@ async def handle_upgrade_plan(job_id: str) -> None:
 
 async def handle_upgrade_apply(job_id: str) -> None:
     view = await load_job(job_id)
-    ids = list(view.payload.get("device_ids") or [])
+    ids = await proxmox_last(list(view.payload.get("device_ids") or []))
     results = []
     total = max(len(ids), 1)
     for index, device_id in enumerate(ids):
@@ -672,7 +684,7 @@ async def handle_upgrade_apply(job_id: str) -> None:
             await audit(view.created_by, "backup.completed", "backup", pre_backup["id"],
                         {"device": device.name, "version": pre_backup["version"], "reason": "pre-upgrade"})
         await set_progress(job_id, base + max(1, int(50 / total)), f"{tag}: upgrading")
-        if device.device_type in {"proxmox", "opnsense"} or is_simulated(device):
+        if device.device_type == "opnsense" or is_simulated(device):
             outcome = await driver.upgrade(device, secret, dry_run=False)
         else:
             outcome = await run_playbook(device, secret, check=False)

@@ -185,3 +185,45 @@ async def test_upgrade_apply_takes_a_pre_upgrade_backup_first(hcms):
     backups = (await client.get(f"/api/devices/{device['id']}/backups")).json()
     assert [b["reason"] for b in backups] == ["pre-upgrade"]
     assert backups[0]["id"] == step["pre_backup_id"]
+
+
+@pytest.mark.parametrize("name", ["upgrade-linux-hosts.yml", "upgrade-linux-dns.yml", "upgrade-pve.yml"])
+def test_linux_playbooks_reboot_through_sudo_only_on_apply(name):
+    text = Path("ansible/playbooks", name).read_text()
+    assert "sudo -n /usr/sbin/shutdown -r" in text
+    assert "become: true" not in text
+    assert "hcms_global_allow_reboot" not in text
+    reboot = text.split("shutdown -r", 1)[1].split("- name:", 1)[0]
+    assert "hcms_apply | bool" in reboot and "not ansible_check_mode" in reboot
+    assert "hcms_allow_reboot | default(true) | bool" in reboot
+
+
+def test_pve_reboot_is_delayed_so_hcms_can_record_the_job():
+    text = Path("ansible/playbooks/upgrade-pve.yml").read_text()
+    assert "shutdown -r +2" in text
+    assert "hosts: pve" in text
+
+
+def test_windows_dc_playbook_reboots_when_updates_need_it():
+    text = Path("ansible/playbooks/upgrade-windows-dc.yml").read_text()
+    assert "ansible.windows.win_reboot" in text
+    assert "not ansible_check_mode" in text
+
+
+def test_render_inventory_allows_reboot_by_default_with_opt_out():
+    from hcms.upgrade import PLAYBOOKS
+
+    assert PLAYBOOKS["proxmox"] == "upgrade-pve.yml"
+    ctx = DeviceCtx(id="1", name="web", device_type="linux", address="192.0.2.5", port=22, meta={})
+    assert render_inventory(ctx, {}, key_file=None)[1]["hcms_allow_reboot"] is True
+    ctx.meta["allow_reboot"] = False
+    assert render_inventory(ctx, {}, key_file=None)[1]["hcms_allow_reboot"] is False
+    pve = DeviceCtx(id="2", name="pve", device_type="proxmox", address="192.0.2.2", port=22, meta={})
+    assert render_inventory(pve, {"username": "hcms-backup"}, key_file=None)[0].startswith("[pve]\n")
+
+
+def test_sudoers_grant_shutdown_for_the_reboot():
+    assert "/usr/sbin/shutdown" in Path("deploy/sudoers.d/hcms-apt").read_text()
+    assert "/usr/sbin/shutdown" in Path("deploy/sudoers.d/hcms-pve").read_text()
+    assert "/usr/bin/apt-get" in Path("deploy/sudoers.d/hcms-pve").read_text()
+

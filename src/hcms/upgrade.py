@@ -13,6 +13,7 @@ PLAYBOOKS = {
     "technitium": "upgrade-linux-dns.yml",
     "unbound": "upgrade-linux-dns.yml",
     "linux": "upgrade-linux-hosts.yml",
+    "proxmox": "upgrade-pve.yml",
 }
 GROUPS = {
     "mikrotik": "mikrotik",
@@ -20,6 +21,7 @@ GROUPS = {
     "technitium": "dns",
     "unbound": "dns",
     "linux": "linux",
+    "proxmox": "pve",
 }
 
 
@@ -61,6 +63,8 @@ def render_inventory(device: DeviceCtx, secret: dict, *, key_file: str | None) -
         # apt-get upgrade --with-new-pkgs: install new dependencies so packages are not kept back (docs/adr/0030).
         # Still never removes packages; set device metadata apt_with_new_pkgs: false to opt a host out.
         "apt_with_new_pkgs": bool(device.meta.get("apt_with_new_pkgs", True)),
+        # Reboot when the upgrade needs one (the admin, 2026-12-28); device metadata allow_reboot: false opts a host out.
+        "hcms_allow_reboot": bool(device.meta.get("allow_reboot", True)),
     }
     if key_file:
         line += f" ansible_ssh_private_key_file={key_file}"

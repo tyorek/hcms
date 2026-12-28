@@ -18,3 +18,34 @@
       register: repl
       changed_when: false
       failed_when: repl.rc != 0
+
+    - name: See whether the updates left a reboot pending
+      ansible.windows.win_shell: |
+        $pending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Updates\UpdateExeVolatile')
+        if ($pending) { 'yes' } else { 'no' }
+      register: reboot_pending
+      changed_when: false
+
+    - name: Report a pending reboot in the dry-run
+      ansible.builtin.debug:
+        msg: "reboot pending: {{ reboot_pending.stdout | trim }} | reboot allowed: {{ hcms_allow_reboot | default(true) | bool }}"
+
+    - name: Reboot when the updates need it and this device allows it
+      ansible.windows.win_reboot:
+        reboot_timeout: 1200
+      when:
+        - (reboot_pending.stdout | trim) == 'yes'
+        - hcms_allow_reboot | default(true) | bool
+        - hcms_apply | default(true) | bool
+        - not ansible_check_mode
+
+    - name: Replication summary after the reboot
+      ansible.windows.win_shell: repadmin /replsummary
+      register: repl_after
+      changed_when: false
+      failed_when: repl_after.rc != 0
+      when:
+        - (reboot_pending.stdout | trim) == 'yes'
+        - hcms_allow_reboot | default(true) | bool
+        - hcms_apply | default(true) | bool
+        - not ansible_check_mode

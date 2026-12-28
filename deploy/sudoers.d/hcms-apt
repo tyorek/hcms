@@ -1,3 +1,5 @@
 # Package upgrades from HCMS (hcms-operations 0003): hcms-backup may run apt-get as root, nothing else.
 # DEBIAN_FRONTEND is passed on the command line, hence SETENV. Install as /etc/sudoers.d/hcms-apt (0440).
 hcms-backup ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get
+# Reboot after an upgrade that needs one (2026-12-28).
+hcms-backup ALL=(root) NOPASSWD: /usr/sbin/shutdown

@@ -834,20 +834,54 @@ export function CompliancePage() {
 
   const byDevice = useMemo(() => new Map(rows.map((row) => [row.device_id, row])), [rows])
 
-  async function scan(id: string) {
-    setBusy(id)
+  // Top buttons act on the ticked servers, or on every server when none is ticked (compliance tab layout, 2026-12-24).
+  const targets = picked.length ? devices.filter((device) => picked.includes(device.id)) : devices
+  const scopeLabel = picked.length ? `${picked.length} selected` : "all"
+
+  async function scanTargets() {
+    const list = targets
+    if (list.length === 0) return
+    setBusy("scan")
     setError("")
+    setNotice("")
+    const failed: string[] = []
+    for (const device of list) {
+      try {
+        const queued = await api<Job>(`/api/devices/${device.id}/compliance`, { method: "POST" })
+        const done = await waitJob(queued.id)
+        if (done.status !== "succeeded") failed.push(`${device.name}: ${done.message}`)
+      } catch (err) {
+        failed.push(`${device.name}: ${err instanceof Error ? err.message : "scan failed"}`)
+      }
+    }
     try {
-      const queued = await api<Job>(`/api/devices/${id}/compliance`, { method: "POST" })
-      const done = await waitJob(queued.id)
-      if (done.status !== "succeeded") throw new Error(done.message)
-      setNotice(`${done.message} on the latest scan.`)
       await reload()
     } catch (err) {
-      setError(err instanceof Error ? err.message : "scan failed")
-    } finally {
-      setBusy("")
+      failed.push(err instanceof Error ? err.message : "reload failed")
     }
+    if (failed.length) setError(`${failed.length} of ${list.length} scan(s) failed: ${failed.join("; ")}`)
+    else setNotice(`Scanned ${list.length} server(s): ${list.map((device) => device.name).join(", ")}.`)
+    setBusy("")
+  }
+
+  async function analyseTargets() {
+    const list = targets
+    if (list.length === 0) return
+    setBusy("ana")
+    setNotice("")
+    for (const device of list) await ana.press(device.id)
+    setNotice(`Analyse started for ${list.length} server(s): ${list.map((device) => device.name).join(", ")}.${list.length > 1 ? " The panel shows the last one started." : ""}`)
+    setBusy("")
+  }
+
+  async function isaacTargets() {
+    const list = targets
+    if (list.length === 0) return
+    setBusy("isaac")
+    setNotice("")
+    for (const device of list) await isaac.press(device.id)
+    setNotice(`/isaac started for ${list.length} server(s): ${list.map((device) => device.name).join(", ")}.${list.length > 1 ? " The panel shows the last one started." : ""}`)
+    setBusy("")
   }
 
   async function dryRun() {
@@ -908,10 +942,32 @@ export function CompliancePage() {
       {isaac.run && <IsaacPanel run={isaac.run} onClose={isaac.close} />}
       {ana.error && <Banner kind="bad">{ana.error}</Banner>}
       {ana.run && <AnaPanel run={ana.run} onClose={ana.close} />}
+      {devices.length > 0 && (
+        <div className="card" style={{ marginBottom: 14 }}>
+          <div className="row">
+            <button className="btn" type="button" disabled={me.role === "viewer" || busy !== ""} onClick={() => void scanTargets()}>
+              {busy === "scan" ? "Scanning…" : `Scan (${scopeLabel})`}
+            </button>
+            {me.role === "admin" && ana.wired && (
+              <button className="btn-ghost" type="button" disabled={busy !== ""} onClick={() => void analyseTargets()}
+                title="Read-only /ana root-cause analysis for the ticked servers, or every server when none is ticked">
+                {busy === "ana" ? "Starting…" : `Analyse (${scopeLabel})`}
+              </button>
+            )}
+            {me.role === "admin" && isaac.wired && (
+              <button className="btn-ghost" type="button" disabled={busy !== ""} onClick={() => void isaacTargets()}
+                title="Scan the newest backup of the ticked servers (or every server when none is ticked) on the agent box and approve its baseline if the backup is intact">
+                {busy === "isaac" ? "Starting…" : `/isaac (${scopeLabel})`}
+              </button>
+            )}
+            <span className="faint">{picked.length ? `${picked.length} ticked` : "None ticked: the buttons run on every server"}</span>
+          </div>
+        </div>
+      )}
       {devices.length === 0 ? <Empty title="No devices">Inventory is empty, so there is nothing to check.</Empty> : (
         <div className="card" style={{ marginBottom: 14 }}>
           <table>
-            <thead><tr><th></th><th>Server</th><th>Status</th><th>Updates</th><th>Findings</th><th></th></tr></thead>
+            <thead><tr><th><input type="checkbox" checked={devices.length > 0 && picked.length === devices.length} onChange={() => setPicked(picked.length === devices.length ? [] : devices.map((device) => device.id))} aria-label="select all servers" /></th><th>Server</th><th>Status</th><th>Updates</th><th>Findings</th></tr></thead>
             <tbody>
               {devices.map((device) => {
                 const row = byDevice.get(device.id)
@@ -923,13 +979,6 @@ export function CompliancePage() {
                     <td><Pill status={row?.status ?? "unknown"} /></td>
                     <td>{row?.updates_pending ?? "—"}<AptBadges apt={device.apt} /></td>
                     <td>{failed.length === 0 ? "—" : failed.map((item) => item.title).join(", ")}</td>
-                    <td className="row">
-                      <button className="btn-ghost" type="button" disabled={me.role === "viewer" || busy === device.id} onClick={() => void scan(device.id)}>{busy === device.id ? "Scanning…" : "Scan"}</button>
-                      {me.role === "admin" && isaac.wired && (row?.drift || failed.some((item) => item.check_id === "common.config_drift")) && (
-                        <IsaacButton deviceId={device.id} isaac={isaac} />
-                      )}
-                      {me.role === "admin" && ana.wired && <AnaButton deviceId={device.id} ana={ana} />}
-                    </td>
                   </tr>
                 )
               })}

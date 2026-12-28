@@ -1,1 +1,4 @@
 hcms-backup ALL=(root) NOPASSWD: /usr/local/sbin/hcms-pve-collect
+# Package upgrades and the delayed reboot after them, run by HCMS through the upgrade-pve playbook (2026-12-28).
+hcms-backup ALL=(root) NOPASSWD:SETENV: /usr/bin/apt-get
+hcms-backup ALL=(root) NOPASSWD: /usr/sbin/shutdown

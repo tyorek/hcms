@@ -13,8 +13,7 @@
     hcms_upgrade: true
     hcms_peer: ""
     hcms_peer_port: 53
-    hcms_allow_reboot: false
-    hcms_global_allow_reboot: false
+    hcms_allow_reboot: true
     hcms_type: linux
     hcms_out_dir: /tmp/hcms-upgrade
   tasks:
@@ -62,8 +61,28 @@
         path: /var/run/reboot-required
       register: rr
 
-    - name: Reboot only when this host and this run both allow it
-      ansible.builtin.reboot:
-        reboot_timeout: 600
-      become: true
-      when: rr.stat.exists and (hcms_allow_reboot | bool) and (hcms_global_allow_reboot | bool)
+    - name: Report a pending reboot in the dry-run
+      ansible.builtin.debug:
+        msg: "reboot required: {{ rr.stat.exists }} | reboot allowed: {{ hcms_allow_reboot | default(true) | bool }}"
+
+    # hcms-backup (hcms-collect on the NAS) may run shutdown as root through sudoers hcms-apt; no become.
+    - name: Reboot when a reboot is pending and this device allows it
+      ansible.builtin.command: sudo -n /usr/sbin/shutdown -r now
+      async: 1
+      poll: 0
+      changed_when: true
+      when:
+        - rr.stat.exists
+        - hcms_allow_reboot | default(true) | bool
+        - hcms_apply | bool
+        - not ansible_check_mode
+
+    - name: Wait for the host to come back after the reboot
+      ansible.builtin.wait_for_connection:
+        delay: 20
+        timeout: 900
+      when:
+        - rr.stat.exists
+        - hcms_allow_reboot | default(true) | bool
+        - hcms_apply | bool
+        - not ansible_check_mode

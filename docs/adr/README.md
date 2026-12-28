@@ -39,3 +39,4 @@ Live accepted decisions for HCMS, the homelab configuration management system. T
 | 0031 | [Ignore OPNsense persisted_at save stamps when comparing config.xml](0031-opnsense-persisted-at-is-not-drift.md) | Accepted | 2026-12-17 | SR-095 |
 | 0032 | [Keep the backup store on its own 50G disk on the hot1 NVMe](0032-backup-store-on-its-own-disk.md) | Accepted | 2026-12-17 | SR-096, SR-097 |
 | 0033 | [The /isaac button scans a device's backup on the agent box and approves its baseline there](0033-isaac-button-scans-and-approves-on-the-agent-box.md) | Accepted | 2026-12-19 | |
+| 0034 | [Compliance tab top buttons, automated pve and pibox upgrades, and reboots when needed](0034-compliance-top-buttons-pve-pibox-upgrades-and-reboots.md) | Accepted | 2026-12-28 | |
